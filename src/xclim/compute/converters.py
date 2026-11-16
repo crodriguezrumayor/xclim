@@ -13,7 +13,7 @@ from typing import Literal, cast
 
 import numpy as np
 import xarray as xr
-from numba import vectorize
+from numba import njit, vectorize
 
 from xclim.compute.helpers import (
     _gather_lat,
@@ -171,14 +171,221 @@ def humidex(
     out = out.assign_attrs(units=tas.units, units_metadata="temperature: on_scale")
     return out
 
+Ttrip = 273.16  # K, vapor temperature at triple point
+ptrip = 611.65  # Pa, vapor pressure at triple point
+E0v = 2.3740e6  # J/kg, specific internal energy of vapor at the triple point
+E0s = 0.3337e6  # J/kg, specific internal energy of solid water at the triple point
+rgasa = 287.04  # J/kg/K, specific gas constant of dry air
+rgasv = 461.0  # J/kg/K, specific gas constant of water vapor
+cva = 719.0  # J/kg/K, specific heat capacity of dry air at constant volume
+cvv = 1418.0  # J/kg/K, specific heat capacity of water vapor at constant volume
+cvl = 4119.0  # J/kg/K, specific heat capacity of liquid water at constant volume
+cvs = 1861.0  # J/kg/K, specific heat capacity of solid water at constant volume
+cpa = cva + rgasa  # J/kg/K, specific heat capacity of dry air at constant pressure
+cpv = cvv + rgasv  # J/kg/K, specific heat capacity of water vapor at constant pressure
+ 
+Q = 180.0  # W/m^2, metabolic rate per skin area
+phi_salt = 0.9  # -, vapor saturation pressure level of saline solution
+Tc = 310.0  # K, core temperature
+hc = 12.3  # W/m^2/K, heat transfer coefficient of the whole body (Steadman)
+Pa0 = 1.6e3  # Pa, reference air vapor pressure in regions III-VI (Steadman)
+Za = 60.6 / hc  # m^2 Pa/W, mass transfer resistance of the whole body (Steadman)
+ 
+maxIter = 100
+tol = 1.0e-8  # precision of the heat index 
+ 
+@njit(cache=True)
+def pvstarl(T):  # noqa: N802
+    """Saturation vapor pressure over liquid water, K -> Pa."""
+    if T <= 0.0:
+        return 0.0
+    return ptrip * (T / Ttrip) ** ((cpv - cvl) / rgasv) * np.exp(
+        (E0v - (cvv - cvl) * Ttrip) / rgasv * (1.0 / Ttrip - 1.0 / T)
+    )
+ 
+ 
+@njit(cache=True)
+def pvstars(T):  # noqa: N802
+    """Saturation vapor pressure over ice, K -> Pa."""
+    if T <= 0.0:
+        return 0.0
+    return (
+        ptrip
+        * (T / Ttrip) ** ((cpv - cvs) / rgasv)
+        * np.exp((E0v + E0s - (cvv - cvs) * Ttrip) / rgasv * (1.0 / Ttrip - 1.0 / T))
+    )
+ 
+ 
+@njit(cache=True)
+def pvstar(T):  # noqa: N802
+    """Saturation vapor pressure, K -> Pa (ice below the triple point, liquid above)."""
+    if T < Ttrip:
+        return pvstars(T)
+    return pvstarl(T)
+ 
+ 
+Pc = phi_salt * pvstar(Tc)  # Pa, core vapor pressure (compile-time constant)
+
+@njit(cache=True)
+def Qv(Ta, Pa):  # noqa: N802
+    """Respiratory heat loss, W/m^2."""
+    p = 1.013e5  # Pa, atmospheric pressure
+    eta = 1.43e-6  # kg/J, "inhaled mass" / "metabolic rate"
+    L = 2417405.2  # J/kg, latent heat of vaporization of water
+    return eta * Q * (cpa * (Tc - Ta) + L * rgasa / (p * rgasv) * (Pc - Pa))
+ 
+ 
+@njit(cache=True)
+def Zs(Rs):  # noqa: N802
+    """Mass transfer resistance through skin, Pa m^2/W."""
+    return 6.0e8 * Rs**5
+ 
+ 
+@njit(cache=True)
+def Ra(T1, T2):  # noqa: N802
+    """Heat transfer resistance, K m^2/W."""
+    epsilon = 0.97
+    phi_rad = 0.80
+    sigma = 5.67e-8
+    hr = epsilon * phi_rad * sigma * (T1 * T1 + T2 * T2) * (T1 + T2)
+    return 1.0 / (hc + hr)
+
+@njit(cache=True)
+def solve_core(f, a, b, fa, fb, p1, p2, tol, maxIter):  
+    """Brent's method"""
+    if abs(fa) < abs(fb):
+        a, b = b, a
+        fa, fb = fb, fa
+    c, fc = a, fa
+    d = b - a
+    mflag = True
+ 
+    for _ in range(maxIter):
+        if fa != fc and fb != fc:  # inverse quadratic interpolation
+            s = (
+                a * fb * fc / ((fa - fb) * (fa - fc))
+                + b * fa * fc / ((fb - fa) * (fb - fc))
+                + c * fa * fb / ((fc - fa) * (fc - fb))
+            )
+        else:  # secant
+            s = b - fb * (b - a) / (fb - fa)
+ 
+        if (
+            not ((s > (3.0 * a + b) / 4.0 and s < b) or (s < (3.0 * a + b) / 4.0 and s > b))
+            or (mflag and abs(s - b) >= abs(b - c) / 2.0)
+            or ((not mflag) and abs(s - b) >= abs(c - d) / 2.0)
+        ):
+            s = (a + b) / 2.0  # use bisection
+            mflag = True
+        else:
+            mflag = False  # accept s
+ 
+        fs = f(s, p1, p2)
+        d = c
+        c, fc = b, fb
+        if fa * fs < 0.0:
+            b, fb = s, fs
+        else:
+            a, fa = s, fs
+        if abs(fa) < abs(fb):
+            a, b = b, a
+            fa, fb = fb, fa
+        if abs(b - a) < tol:
+            return b
+    return np.nan  # "Max iterations reached"
+ 
+ 
+@njit(cache=True)
+def solve(f, a, b, p1, p2, tol, maxIter): 
+    """
+    Root-finder. Ported from `solve()` in `solve.cpp`.
+ 
+    """
+    fa, fb = f(a, p1, p2), f(b, p1, p2)
+    if fa * fb >= 0.0:
+        return np.nan  # "Error: root not bracketed".
+    return solve_core(f, a, b, fa, fb, p1, p2, tol, maxIter)
+ 
+ 
+@njit(cache=True)
+def _physiology_f(Ts, Ta, Pa): 
+    """The lambda `f` defined inside `physiology()` in `heatindex.cpp` (root variable: `Ts`; p1=Ta, p2=Pa)."""
+    return (
+        (Ts - Ta) / Ra(Ts, Ta)
+        + min((Pc - Pa) / (Zs((Tc - Ts) / (Q - Qv(Ta, Pa))) + Za), (phi_salt * pvstar(Ts) - Pa) / Za)
+        - (Q - Qv(Ta, Pa))
+    )
+ 
+ 
+@njit
+def physiology(T, rh):
+    """
+    Return (Rs, CdTcdt). Ported from `physiology()` in `heatindex.cpp`.
+ 
+    T : Air temperature, K.
+    rh : Relative humidity, 0 to 1.
+
+    """
+    Ta = T  
+    Pa = rh * pvstar(T)  
+    CdTcdt = Q - Qv(Ta, Pa) - (Tc - Ta) / Ra(Tc, Ta) - (Pc - Pa) / Za  
+    Rs = 0.0  
+    if CdTcdt < 0.0:
+        CdTcdt = 0.0 
+        # solve(f, 0., Tc, tol/100., maxIter) in the reference
+        Ts = solve(_physiology_f, 0.0, Tc, Ta, Pa, tol / 100.0, maxIter)  
+        Rs = (Tc - Ts) / (Q - Qv(Ta, Pa))  
+    return Rs, CdTcdt
+ 
+ 
+@njit(cache=True)
+def _heatindex_f_wet_skin(Ta, Rs, _unused): 
+    """The lambda `f` in `heatindex()`'s `Rs > 0` branch in `heatindex.cpp` (root variable: `Ta`; p1=Rs)."""
+    Pa = min(Pa0, pvstar(Ta))  
+    Ts = Tc - Rs * (Q - Qv(Ta, Pa)) 
+    Ps = min((Zs(Rs) * Pa + Za * Pc) / (Zs(Rs) + Za), phi_salt * pvstar(Ts)) 
+    return Q - Qv(Ta, Pa) - (Ts - Ta) / Ra(Ts, Ta) - (Ps - Pa) / Za
+ 
+ 
+@njit(cache=True)
+def _heatindex_f_dry_skin(Ta, _unused, CdTcdt): 
+    """The lambda `f` in `heatindex()`'s `else` (`Rs == 0`) branch in `heatindex.cpp` (root variable: `Ta`; p2=CdTcdt)."""
+    Pa = min(Pa0, pvstar(Ta))  
+    return Q - Qv(Ta, Pa) - (Tc - Ta) / Ra(Tc, Ta) - (Pc - Pa) / Za - CdTcdt
+ 
+ 
+@vectorize
+def _heat_index_romps(tas, hurs):
+    """
+    Physiologically-based heat index of :cite:t:`lu_simpler_2026`. Ported from `heatindex()` in `heatindex.cpp`.
+    See :py:func:`heat_index`.
+ 
+    tas : Air temperature, K.
+    hurs : Relative humidity, unitless, 0 to 1 (with respect to saturation over liquid water for tas > 273.16 K
+        and with respect to saturation over ice for tas <= 273.16 K).
+    """
+    if np.isnan(tas) or np.isnan(hurs):
+        return np.nan
+    if tas == 0.0:
+        return 0.0
+ 
+    Rs, CdTcdt = physiology(tas, hurs) 
+ 
+    if Rs > 0.0:
+        # solve(f, 0., 345., tol, maxIter) in the reference, with f capturing [Rs].
+        return solve(_heatindex_f_wet_skin, 0.0, 345.0, Rs, 0.0, tol, maxIter)
+    else:
+        # solve(f, 340., T+3500., tol, maxIter) in the reference, with f capturing [CdTcdt].
+        return solve(_heatindex_f_dry_skin, 340.0, tas + 3500.0, 0.0, CdTcdt, tol, maxIter)
+
+
 
 @declare_units(tas="[temperature]", hurs="[]")
-def heat_index(tas: xr.DataArray, hurs: xr.DataArray) -> xr.DataArray:
+def heat_index(tas: xr.DataArray, hurs: xr.DataArray, method: str = "noaa", invalid_values: str = "clip") -> xr.DataArray:
     r"""
     Heat index.
 
-    Perceived temperature after relative humidity is taken into account :cite:p:`blazejczyk_comparison_2012`.
-    The index is only valid for temperatures above 20°C.
+    Perceived temperature after relative humidity is taken into account.
 
     Parameters
     ----------
@@ -186,11 +393,19 @@ def heat_index(tas: xr.DataArray, hurs: xr.DataArray) -> xr.DataArray:
         Mean Temperature. The equation assumes an instantaneous value.
     hurs : xr.DataArray
         Relative Humidity. The equation assumes an instantaneous value.
+    method : {"noaa", "romps"}
+        Which formulation to use, see Notes. Default is "noaa", which reproduces the behaviour of xclim
+        versions prior to the introduction of this parameter.
+    invalid_values : {"clip", "mask", None}
+        Only used when ``method="romps"``. What to do with `hurs` values outside the physical 0-100% range
+        (the reference implementation raises an error in this case; see Notes). If "clip" (default), clips
+        `hurs` to 0-100% before computing the index. If "mask", replaces the output by NaN wherever `hurs` was
+        outside 0-100%. 
 
     Returns
     -------
     xr.DataArray, [temperature]
-        Heat index for moments with temperature above 20°C.
+        Heat index.
 
     Notes
     -----
@@ -199,27 +414,64 @@ def heat_index(tas: xr.DataArray, hurs: xr.DataArray) -> xr.DataArray:
     heat balance equations which account for many variables other than vapour pressure, which is used exclusively in the
     Humidex calculation.
 
+    Two formulations are available:
+ 
+    - ``"noaa"``: The classic empirical polynomial regression of :cite:t:`blazejczyk_comparison_2012`, fitted by
+      the U.S. National Weather Service to Steadman's (1979) tables. It is only defined (and returns NaN elsewhere)
+      for temperatures above 20°C.
+    - ``"romps"``: A physiologically-based heat index, following the same heat-balance model used by
+      :cite:t:`steadman_assessment_1979` and its extension by :cite:t:`lu_extending_2022`, but solved with a
+      simpler and faster numerical scheme :cite:p:`lu_simpler_2026`. Unlike the "noaa" formulation, it is defined
+      for the full range of temperatures and humidities. The reference C++ implementation raises an error
+      if relative humidity falls outside 0-100%; `invalid_values` controls how that case is handled here instead.
+
     References
     ----------
-    :cite:cts:`blazejczyk_comparison_2012`
+    :cite:cts:`blazejczyk_comparison_2012,steadman_assessment_1979,lu_extending_2022,lu_simpler_2026`
     """
-    thresh = 20  # degC
-    t = convert_units_to(tas, "degC")
-    t = t.where(t > thresh)
-    r = convert_units_to(hurs, "%")
+    if method == "noaa":
+        thresh = 20  # degC
+        t = convert_units_to(tas, "degC")
+        t = t.where(t > thresh)
+        r = convert_units_to(hurs, "%")
 
-    hi = (
-        -8.78469475556
-        + 1.61139411 * t
-        + 2.33854883889 * r
-        - 0.14611605 * t * r
-        - 0.012308094 * t * t
-        - 0.0164248277778 * r * r
-        + 0.002211732 * t * t * r
-        + 0.00072546 * t * r * r
-        - 0.000003582 * t * t * r * r
-    )
-    hi = hi.assign_attrs(units="degC")
+        hi = (
+            -8.78469475556
+            + 1.61139411 * t
+            + 2.33854883889 * r
+            - 0.14611605 * t * r
+            - 0.012308094 * t * t
+            - 0.0164248277778 * r * r
+            + 0.002211732 * t * t * r
+            + 0.00072546 * t * r * r
+            - 0.000003582 * t * t * r * r
+        )
+        hi = hi.assign_attrs(units="degC")
+    elif method == "romps":
+        t = convert_units_to(tas, "K")
+        if bool((t < 0).any()):
+            raise ValueError("`tas` contains values below 0 K. Air temperature must be positive.")
+        r_pct = convert_units_to(hurs, "%")
+        if invalid_values == "clip":
+            r_pct = r_pct.clip(0, 100)
+        elif invalid_values == "mask":
+            r_pct = r_pct.where((r_pct >= 0) & (r_pct <= 100))
+        else:
+            raise ValueError(f"`invalid_values` must be one of 'clip' or 'mask'. Got '{invalid_values}'.")
+
+        r = convert_units_to(r_pct, "1")
+        hi = xr.apply_ufunc(
+            _heat_index_romps,
+            t,
+            r,
+            input_core_dims=[[], []],
+            dask="parallelized",
+            output_dtypes=[t.dtype],
+        )
+        hi = hi.assign_attrs(units="K")
+    else:
+        raise NotImplementedError(f"'{method}' method is not implemented. Use 'noaa' or 'romps'.")
+
     out: xr.DataArray = convert_units_to(hi, tas.units)
     return out
 
