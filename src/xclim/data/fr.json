@@ -1297,6 +1297,12 @@
     "title": "Indice de chaleur",
     "abstract": "L'indice de chaleur est une estimation de la température ressentie par une personne à l'ombre lorsqu'on tient compte de l'humidité relative."
   },
+  "WET_BULB_TEMPERATURE": {
+    "long_name": "Température du thermomètre mouillé",
+    "description": "Température d'un thermomètre mouillé exposé à l'air, estimée à partir de la température de l'air et de l'humidité relative.",
+    "title": "Température du thermomètre mouillé",
+    "abstract": "La température du thermomètre mouillé est la température la plus basse à laquelle l'air peut être refroidi par évaporation d'eau. Elle est estimée ici à partir de la température de l'air et de l'humidité relative selon la régression de Stull (2011), valide à la pression standard au niveau de la mer."
+  },
   "POTENTIAL_EVAPOTRANSPIRATION": {
     "long_name": "Évapotranspiration potentielle (méthode \"{methode}\")",
     "description": "Le potentiel d'évaporation de l'eau du sol et de transpiration par les plantes si l'approvisionnement en eau est suffisant, avec la méthode de {method}.",

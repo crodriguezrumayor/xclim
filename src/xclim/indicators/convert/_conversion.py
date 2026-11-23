@@ -30,6 +30,7 @@ __all__ = [
     "vapor_pressure_deficit",
     "water_budget",
     "water_budget_from_tas",
+    "wet_bulb_temperature",
     "wind_chill_index",
     "wind_power_potential",
     "wind_profile",
@@ -70,6 +71,20 @@ heat_index = Converter(
     abstract="The heat index is an estimate of the temperature felt by a person in the shade "
     "when relative humidity is taken into account.",
     compute=converters.heat_index,
+)
+
+wet_bulb_temperature = Converter(
+    title="Wet-bulb temperature",
+    identifier="wet_bulb_temperature",
+    units="C",
+    long_name="Wet-bulb temperature",
+    description="Temperature of a wet thermometer exposed to the air, estimated from air temperature and "
+    "relative humidity.",
+    cell_methods="",
+    abstract="The wet-bulb temperature is the lowest temperature to which air can be cooled by evaporating water "
+    "into it. It is estimated here from air temperature and relative humidity with the regression of "
+    "Stull (2011), valid at standard sea level pressure.",
+    compute=converters.wet_bulb_temperature,
 )
 
 

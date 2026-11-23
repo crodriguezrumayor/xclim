@@ -136,6 +136,16 @@ def test_heat_index(atmosds):
     np.testing.assert_array_almost_equal(hi, expected, 0)
     assert hi.name == "heat_index"
 
+def test_wet_bulb_temperature(tas_series, hurs_series):
+    tas = tas_series([10, 20, 25, 30, 35, 40])
+    tas.attrs["units"] = "C"
+    hurs = hurs_series([90, 50, 25, 50, 25, 50])
+
+    # expected values from Stull (2011), 20 degC and 50% gives 13.7 degC
+    with set_options(cf_compliance="raise"):
+        tw = convert.wet_bulb_temperature(tas, hurs)
+    np.testing.assert_array_almost_equal(tw, [8.92, 13.70, 13.59, 22.30, 20.80, 30.89], 1)
+    assert tw.name == "wet_bulb_temperature"
 
 def test_saturation_vapor_pressure(tas_series):
     tas = tas_series(np.array([-20, -10, -1, 10, 20, 25, 30, 40, 60]) + K2C)

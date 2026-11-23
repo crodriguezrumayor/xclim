@@ -2329,6 +2329,26 @@ def test_heat_index(tas_series, hurs_series):
     hf = xcc.heat_index(convert_units_to(tas, "fahrenheit"), hurs)
     np.testing.assert_array_almost_equal(hf, expected.to("fahrenheit"), 0)
 
+def test_wet_bulb_temperature(tas_series, hurs_series):
+    tas = tas_series([10, 20, 25, 30, 35, 40])
+    tas.attrs["units"] = "C"
+
+    hurs = hurs_series([90, 50, 25, 50, 25, 50])
+
+    expected = np.array([8.92, 13.70, 13.59, 22.30, 20.80, 30.89]) * units.degC
+
+    # Celsius
+    twc = xcc.wet_bulb_temperature(tas, hurs)
+    np.testing.assert_array_almost_equal(twc, expected, 1)
+
+    # Kelvin
+    twk = xcc.wet_bulb_temperature(convert_units_to(tas, "K"), hurs)
+    np.testing.assert_array_almost_equal(twk, expected.to("K"), 1)
+
+    # Fahrenheit
+    twf = xcc.wet_bulb_temperature(convert_units_to(tas, "fahrenheit"), hurs)
+    np.testing.assert_array_almost_equal(twf, expected.to("fahrenheit"), 1)
+
 
 @pytest.mark.parametrize("op,exp", [("max", 11), ("sum", 21), ("count", 3), ("mean", 7)])
 def test_freezethaw_spell(tasmin_series, tasmax_series, op, exp):
