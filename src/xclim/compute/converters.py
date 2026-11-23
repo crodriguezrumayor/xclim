@@ -66,6 +66,7 @@ __all__ = [
     "vapor_pressure",
     "vapor_pressure_deficit",
     "water_budget",
+    "wet_bulb_temperature",
     "wind_chill_index",
     "wind_power_potential",
     "wind_profile",
@@ -221,6 +222,124 @@ def heat_index(tas: xr.DataArray, hurs: xr.DataArray) -> xr.DataArray:
     )
     hi = hi.assign_attrs(units="degC")
     out: xr.DataArray = convert_units_to(hi, tas.units)
+    return out
+
+
+def _stull_dtw_drh(t, rh):
+    """Partial derivative of Stull wet-bulb temperature with respect to RH."""
+    a = 0.151977
+    b = 8.313659
+    c = 1.676331
+    d = 0.023101
+    k = 0.00391838
+
+    term1 = t * a / (2 * np.sqrt(rh + b) * (1 + a**2 * (rh + b)))
+
+    term2 = 1 / (1 + (t + rh) ** 2)
+
+    term3 = -1 / (1 + (rh - c) ** 2)
+
+    term4 = k * (1.5 * np.sqrt(rh) * np.arctan(d * rh) + rh**1.5 * d / (1 + (d * rh) ** 2))
+
+    return term1 + term2 + term3 + term4
+
+
+def _find_wbt_boundary(t, rh_step=0.1):
+    """Find minimum RH above which Stull WBT increases monotonically."""
+    rh = np.arange(1, 100 + rh_step / 2, rh_step)
+
+    deriv = _stull_dtw_drh(t, rh)
+
+    # No boundary is needed if the derivative is positive everywhere
+    if np.all(deriv > 0):
+        return 1.0
+
+    # Last non-positive derivative; if it is the last point there is no valid RH
+    invalid = np.where(deriv <= 0)[0]
+    if len(invalid) == 0 or invalid[-1] == len(rh) - 1:
+        return np.nan
+    i = invalid[-1]
+
+    # Linear interpolation to locate the zero crossing
+    rh0, rh1 = rh[i], rh[i + 1]
+    d0, d1 = deriv[i], deriv[i + 1]
+
+    root = rh0 - d0 * (rh1 - rh0) / (d1 - d0)
+
+    return root
+
+
+# Precompute the monotonicity boundary
+T_BOUNDARY = np.round(np.arange(-20, 50.01, 0.1), 1)
+
+RH_BOUNDARY = np.array([_find_wbt_boundary(t) for t in T_BOUNDARY])
+
+
+@declare_units(tas="[temperature]", hurs="[]")
+def wet_bulb_temperature(tas: xr.DataArray, hurs: xr.DataArray, mask_invalid: bool = True) -> xr.DataArray:
+    r"""
+    Wet-bulb temperature.
+
+    Parameters
+    ----------
+    tas : xr.DataArray
+        Air temperature.
+    hurs : xr.DataArray
+        Relative humidity.
+    mask_invalid : bool
+        If True (default), values outside the validity domain of the regression are replaced by NaN, see Notes.
+
+    Returns
+    -------
+    xr.DataArray, [temperature]
+        Wet-bulb temperature.
+
+    Notes
+    -----
+    Empirical regression of :cite:t:`stull_wet-bulb_2011`, valid at 101.325 kPa (pressure is not an input) and
+    with saturation taken over liquid water. The paper states validity for air temperatures between -20 and
+    50 °C and relative humidities between 5 and 99 %, except in cold and dry conditions, a region that it only
+    delimits graphically (Fig. 2).
+
+    With ``mask_invalid=True``, the output is NaN for temperatures outside [-20, 50] °C, for relative humidities
+    outside [5, 99] %, and in the cold and dry region where the regression is not increasing with relative
+    humidity (:math:`\partial T_w / \partial RH \le 0`). For each temperature, the boundary of that region is the
+    relative humidity above which the regression is increasing everywhere, computed from the regression itself on
+    a 0.1 °C and 0.1 % grid. This additional criterion is not part of the paper: the paper delimits that region
+    only graphically and the boundary used here intends to be a reproducible interpretation of it.
+
+    With ``mask_invalid=False``, the regression is applied to all inputs without any masking, so inaccurate
+    values may appear.
+
+
+    References
+    ----------
+    :cite:cts:`stull_wet-bulb_2011`
+    """
+    t = convert_units_to(tas, "degC")
+    r = convert_units_to(hurs, "%")
+
+    tw = (
+        t * np.arctan(0.151977 * np.sqrt(r + 8.313659))
+        + np.arctan(t + r)
+        - np.arctan(r - 1.676331)
+        + 0.00391838 * r ** (3 / 2) * np.arctan(0.023101 * r)
+        - 4.686035
+    )
+
+    if mask_invalid:
+        rh_min = xr.apply_ufunc(
+            np.interp,
+            t,
+            kwargs={"xp": T_BOUNDARY, "fp": RH_BOUNDARY},
+            dask="parallelized",
+            output_dtypes=[float],
+        )
+        valid = (t >= -20) & (t <= 50) & (r >= 5) & (r <= 99) & (r > rh_min)
+        tw = tw.where(valid)
+
+    tw = tw.assign_attrs(units="degC")
+    out: xr.DataArray = convert_units_to(tw, tas.units)
     return out
 
 
