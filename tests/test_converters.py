@@ -136,6 +136,15 @@ def test_heat_index(atmosds):
     np.testing.assert_array_almost_equal(hi, expected, 0)
     assert hi.name == "heat_index"
 
+def test_heat_index_romps(tas_series, hurs_series):
+    tas = tas_series([310.0, 311.0])
+    hurs = hurs_series([50, 50])
+
+    with set_options(cf_compliance="raise"):
+        hi = convert.heat_index(tas, hurs, method="romps")
+    np.testing.assert_allclose(convert_units_to(hi, "K"), [318.62255317, 324.54442932], rtol=1e-6)
+    assert hi.name == "heat_index"
+
 
 def test_saturation_vapor_pressure(tas_series):
     tas = tas_series(np.array([-20, -10, -1, 10, 20, 25, 30, 40, 60]) + K2C)

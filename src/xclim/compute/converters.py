@@ -224,7 +224,10 @@ def pvstar(T):  # noqa: N802
     return pvstarl(T)
  
  
-Pc = phi_salt * pvstar(Tc)  # Pa, core vapor pressure (compile-time constant)
+# Pc = phi_salt * pvstar(Tc). Pa, core vapor pressure (Tc > Ttrip, so saturation over liquid water)
+Pc = phi_salt * ptrip * (Tc / Ttrip) ** ((cpv - cvl) / rgasv) * np.exp(
+    (E0v - (cvv - cvl) * Ttrip) / rgasv * (1.0 / Ttrip - 1.0 / Tc)
+)
 
 @njit(cache=True)
 def Qv(Ta, Pa):  # noqa: N802
@@ -396,7 +399,7 @@ def heat_index(tas: xr.DataArray, hurs: xr.DataArray, method: str = "noaa", inva
     method : {"noaa", "romps"}
         Which formulation to use, see Notes. Default is "noaa", which reproduces the behaviour of xclim
         versions prior to the introduction of this parameter.
-    invalid_values : {"clip", "mask", None}
+    invalid_values : {"clip", "mask"}
         Only used when ``method="romps"``. What to do with `hurs` values outside the physical 0-100% range
         (the reference implementation raises an error in this case; see Notes). If "clip" (default), clips
         `hurs` to 0-100% before computing the index. If "mask", replaces the output by NaN wherever `hurs` was
@@ -423,7 +426,9 @@ def heat_index(tas: xr.DataArray, hurs: xr.DataArray, method: str = "noaa", inva
       :cite:t:`steadman_assessment_1979` and its extension by :cite:t:`lu_extending_2022`, but solved with a
       simpler and faster numerical scheme :cite:p:`lu_simpler_2026`. Unlike the "noaa" formulation, it is defined
       for the full range of temperatures and humidities. The reference C++ implementation raises an error
-      if relative humidity falls outside 0-100%; `invalid_values` controls how that case is handled here instead.
+      if relative humidity falls outside 0-100%; `invalid_values` controls how that case is handled here instead. 
+      Where the reference implementation raises an error because the root solver does not converge, NaN is returned 
+      instead.
 
     References
     ----------

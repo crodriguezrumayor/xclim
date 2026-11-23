@@ -1295,7 +1295,7 @@
     "long_name": "Indice de chaleur",
     "description": "Température ressentie estimée avec l'humidité relative et la température ambiante.",
     "title": "Indice de chaleur",
-    "abstract": "L'indice de chaleur est une estimation de la température ressentie par une personne à l'ombre lorsqu'on tient compte de l'humidité relative."
+    "abstract": "L'indice de chaleur est une estimation de la température ressentie par une personne à l'ombre lorsqu'on tient compte de l'humidité relative. Deux formulations sont disponibles : la régression empirique de la NOAA et l'indice de chaleur physiologique de Lu et Romps."
   },
   "POTENTIAL_EVAPOTRANSPIRATION": {
     "long_name": "Évapotranspiration potentielle (méthode \"{methode}\")",

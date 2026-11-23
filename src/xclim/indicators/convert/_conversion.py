@@ -68,7 +68,8 @@ heat_index = Converter(
     description="Perceived temperature after relative humidity is taken into account.",
     cell_methods="",
     abstract="The heat index is an estimate of the temperature felt by a person in the shade "
-    "when relative humidity is taken into account.",
+    "when relative humidity is taken into account. Two formulations are available: the empirical "
+    "NOAA regression, and the physiologically-based heat index of Lu and Romps.",
     compute=converters.heat_index,
 )
 

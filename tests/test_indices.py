@@ -2329,6 +2329,34 @@ def test_heat_index(tas_series, hurs_series):
     hf = xcc.heat_index(convert_units_to(tas, "fahrenheit"), hurs)
     np.testing.assert_array_almost_equal(hf, expected.to("fahrenheit"), 0)
 
+def test_heat_index_romps(tas_series, hurs_series):
+    tas = tas_series([310.0, 310.0, 311.0, 312.0])
+    hurs = hurs_series([50, 0, 50, 100])
+
+    # expected values from the reference implementation (https://github.com/davidromps/heatindex)
+    expected = np.array([318.62255317, 305.55495303, 324.54442932, 368.60533913])
+
+    hi = xcc.heat_index(tas, hurs, method="romps")
+    np.testing.assert_allclose(hi, expected, rtol=1e-6)
+
+    # Celsius input gives the same result
+    hc = xcc.heat_index(convert_units_to(tas, "degC"), hurs, method="romps")
+    np.testing.assert_allclose(convert_units_to(hc, "K"), expected, rtol=1e-6)
+
+
+def test_heat_index_romps_invalid_values(tas_series, hurs_series):
+    tas = tas_series([310.0, 310.0])
+    hurs = hurs_series([50, 120])
+
+    hi = xcc.heat_index(tas, hurs, method="romps", invalid_values="mask")
+    assert np.isnan(hi[1])
+
+    hi = xcc.heat_index(tas, hurs, method="romps", invalid_values="clip")
+    assert not np.isnan(hi[1])
+
+    with pytest.raises(NotImplementedError):
+        xcc.heat_index(tas, hurs, method="foo")
+
 
 @pytest.mark.parametrize("op,exp", [("max", 11), ("sum", 21), ("count", 3), ("mean", 7)])
 def test_freezethaw_spell(tasmin_series, tasmax_series, op, exp):
