@@ -2,9 +2,9 @@
 Clix-meta index functions submodule
 ===================================
 
-Generic indices implementing index functions from the `clix-meta <https://github.com/clix-meta/clix-meta/>`
+Generic indices implementing index functions from the `clix-meta`_
 framework for climate index definitions. Functions here are redefinitions of functions in
-:py:mod:`xclim.indices.generic` but with signatures that match the clix-meta vocabulary.
+:py:mod:`xclim.compute.generic` but with signatures that match the clix-meta vocabulary.
 
 This module tries to follow the clix-meta definitions as closely as possible,
 which means it can have meaningful differences with the rest of xclim.
@@ -13,9 +13,12 @@ For example, indicators where a number of occurrences (usually days) is counted 
 having temporal dimensions (i.e. "days") like xclim does elsewhere.
 
 However, indicators calculating a date will have no units in this module. "clix-meta" suggests "day", but that
-already means something else.
+already means something else. Also, the argument `percentile` in many functions has been renamed `per` to avoid conflict
+with the function `percentile`.
 
 This version of xclim implements clix-meta v0.6.1 .
+
+.. _clix-meta: https://github.com/clix-meta/clix-meta
 """
 
 from __future__ import annotations
@@ -73,7 +76,7 @@ def count_level_crossings(
         Variable that must be above the threshold.
     threshold : Quantified
         Threshold.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
 
     Returns
@@ -115,7 +118,7 @@ def count_occurrences(
         Threshold.
     condition : {">", "gt", "<", "lt", ">=", "ge", "<=", "le"}
         Logical comparison operator.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
 
     Returns
@@ -133,7 +136,7 @@ def count_occurrences(
 
 def count_percentile_occurrences(
     data: xr.DataArray,
-    percentile: float,
+    per: float,
     condition: Condition,
     reference_period: TimeRange,
     freq: Freq,
@@ -151,25 +154,25 @@ def count_percentile_occurrences(
     ----------
     data : xr.DataArray
         An array.
-    percentile : float
+    per : float
         The percentile to compute on the reference period, between 0 and 100.
     condition : {">", "gt", "<", "lt", ">=", "ge", "<=", "le"}
         Logical comparison operator.
     reference_period : tuple of two dates
         Start and end of the period used to compute the percentiles. Dates are given as YYYY-MM-DD.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
         This function only makes sense with annual frequencies.
 
     Returns
     -------
     xr.DataArray, [dimensionless]
-        Number of times data {condition} the {percentile}th percentile for the same day of year
+        Number of times data {condition} the {per}th percentile for the same day of year
         (computed using a 5-day window).
     """
     return generic.count_percentile_occurrences(
         data=data,
-        percentile=percentile,
+        per=per,
         condition=condition,
         reference_period=reference_period,
         freq=freq,
@@ -186,8 +189,8 @@ def count_thresholded_percentile_occurrences(
     data: xr.DataArray,
     data_threshold: Quantified,
     data_condition: Condition,
-    percentile: float,
-    percentile_condition: Condition,
+    per: float,
+    per_condition: Condition,
     reference_period: TimeRange,
     freq: Freq,
 ) -> xr.DataArray:
@@ -197,7 +200,7 @@ def count_thresholded_percentile_occurrences(
     First the ``data_threshold`` is transformed to the same standard name and units as the
     input data. Then the given ``percentile`` value is used to calculate the climatological percentile-based threshold
     for the specified reference period.  This constant percentile level is then used when applying the
-    ``percentile_condition``, i.e. if the percentile condition is <, the comparison is done as
+    ``per_condition``, i.e. if the percentile condition is <, the comparison is done as
     ``data < percentile_level``, and finally the number of times when the percentile condition is fulfilled is counted.
 
     Parameters
@@ -208,28 +211,28 @@ def count_thresholded_percentile_occurrences(
         Threshold.
     data_condition : {">", "gt", "<", "lt", ">=", "ge", "<=", "le"}
         Logical comparison operator to filter the data.
-    percentile : float
+    per : float
         The percentile to compute on the reference period, between 0 and 100.
-    percentile_condition : {">", "gt", "<", "lt", ">=", "ge", "<=", "le"}
+    per_condition : {">", "gt", "<", "lt", ">=", "ge", "<=", "le"}
         Logical comparison operator to find percentile occurrences on filtered data.
     reference_period : tuple of two dates
         Start and end of the period used to compute the percentiles. Dates are given as YYYY-MM-DD.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
         This function only makes sense with annual frequencies.
 
     Returns
     -------
     xr.DataArray, [dimensionless]
-        Number of times data is {percentile_condition} the {percentile}th percentile of
+        Number of times data is {per_condition} the {per}th percentile of
         {data} {data_condition} {data_threshold}.
     """
     return generic.count_thresholded_percentile_occurrences(
         data=data,
         thresh=data_threshold,
         data_condition=data_condition,
-        percentile=percentile,
-        condition=percentile_condition,
+        per=per,
+        condition=per_condition,
         reference_period=reference_period,
         freq=freq,
         bootstrap=False,
@@ -255,7 +258,7 @@ def diurnal_temperature_range(
         The highest daily temperature (tasmax).
     statistic : {"min", "max", "mean", "std", "var", "sum"}
         Reducer over the resampling period.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
 
     Returns
@@ -281,7 +284,7 @@ def extreme_temperature_range(low_data: xr.DataArray, high_data: xr.DataArray, f
         The lowest daily temperature (tasmin).
     high_data : xr.DataArray
         The highest daily temperature (tasmax).
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
 
     Returns
@@ -298,7 +301,7 @@ def first_occurrence(
     threshold: Quantified,
     condition: Condition,
     freq: Freq,
-    after_date: DayOfYearStr = None,
+    after_date: DayOfYearStr | None = None,
 ) -> xr.DataArray:
     """
     Calculate the first time during the specified time period when a threshold is exceeded.
@@ -315,11 +318,12 @@ def first_occurrence(
         Threshold.
     condition : {">", "gt", "<", "lt", ">=", "ge", "<=", "le"}
         Logical comparison operator.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
-    after_date : Day of year str (MM-DD)
-        Earliest day the occurrence can be found. Added to definition
-        to support "faf" without indexing.
+    after_date : DayOfYearStr, optional
+        Earliest day the occurrence can be found.
+        Added to definition to support "faf" without indexing.
+        Setting `None` removes that constraint.
 
     Returns
     -------
@@ -356,7 +360,7 @@ def interday_diurnal_temperature_range(low_data: xr.DataArray, high_data: xr.Dat
         The lowest data.
     high_data : xr.DataArray
         The highest data.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
 
     Returns
@@ -373,7 +377,7 @@ def last_occurrence(
     threshold: Quantified,
     condition: Condition,
     freq: Freq,
-    before_date: DayOfYearStr = None,
+    before_date: DayOfYearStr | None = None,
 ) -> xr.DataArray:
     """
     Calculate the last time during the specified time period when a threshold exceeded.
@@ -390,11 +394,12 @@ def last_occurrence(
         Threshold.
     condition : {">", "gt", "<", "lt", ">=", "ge", "<=", "le"}
         Logical comparison operator.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
-    before_date : Day of year str (MM-DD)
-        Latest day the occurrence can be found. Added to definition
-        to support "lsf" without indexing.
+    before_date : DayOfYearStr, optional
+        Latest day the occurrence can be found.
+        Added to definition to support "lsf" without indexing.
+        Setting `None` removes that constraint.
 
     Returns
     -------
@@ -412,7 +417,7 @@ def last_occurrence(
     )
 
 
-def percentile(data: xr.DataArray, percentiles: float, freq: Freq):
+def percentile(data: xr.DataArray, per: float, freq: Freq):
     """
     Calculate a percentile statistic over the data in the specified time period.
 
@@ -420,9 +425,9 @@ def percentile(data: xr.DataArray, percentiles: float, freq: Freq):
     ----------
     data : xr.DataArray
         An array.
-    percentiles : float
+    per : float
         A percentile (0, 100).
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
 
     Returns
@@ -430,7 +435,7 @@ def percentile(data: xr.DataArray, percentiles: float, freq: Freq):
     xr.DataArray, [same as data]
         {percentiles}th percentile of the data.
     """
-    return generic.percentile(data, percentile=percentiles, freq=freq)
+    return generic.percentile(data, per=per, freq=freq)
 
 
 def running_statistics(
@@ -449,7 +454,7 @@ def running_statistics(
         The running statistic. The result is assigned to the window's center.
     overall_statistic : {"min", "max", "mean", "std", "var", "sum"}
         Reducer over the resampling period.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
         Resampling is done after computing the running statistics.
 
@@ -494,7 +499,7 @@ def spell_length(
         Logical comparison operator.
     statistic : {"min", "max", "mean", "std", "var", "sum"}
         Spell lengths reducer over the resampling period.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
 
     Returns
@@ -524,7 +529,7 @@ def statistics(data: xr.DataArray, statistic: Reducer, freq: Freq):
         Input data.
     statistic : {"min", "max", "mean", "std", "var", "sum"}
         Reducer over the resampling period.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
 
     Returns
@@ -553,7 +558,7 @@ def temperature_sum(data: xr.DataArray, threshold: Quantified, condition: Condit
         Threshold.
     condition : {">", "gt", "<", "lt", ">=", "ge", "<=", "le"}
         Logical comparison operator.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
 
     Returns
@@ -569,7 +574,7 @@ def thresholded_percentile(
     data: xr.DataArray,
     threshold: Quantified,
     condition: Condition,
-    percentile: float,
+    per: float,
     freq: Freq,
 ) -> xr.DataArray:
     """
@@ -587,17 +592,17 @@ def thresholded_percentile(
         Threshold.
     condition : {">", "gt", "<", "lt", ">=", "ge", "<=", "le"}
         Logical comparison operator.
-    percentile : float
+    per : float
         A percentile (0, 100).
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
 
     Returns
     -------
     xr.DataArray
-        {percentile}th percentile of data where it is {condition} {threshold}.
+        {per}th percentile of data where it is {condition} {threshold}.
     """
-    return generic.thresholded_percentile(data, thresh=threshold, condition=condition, percentile=percentile, freq=freq)
+    return generic.thresholded_percentile(data, thresh=threshold, condition=condition, per=per, freq=freq)
 
 
 @declare_relative_units(threshold="<data>")
@@ -632,7 +637,7 @@ def thresholded_running_statistics(
         Size of the rolling window (centered).
     overall_statistic : {"min", "max", "mean", "std", "var", "sum"}
         Reducer over the resampling period.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
         Applied after the rolling window.
 
@@ -678,7 +683,7 @@ def thresholded_statistics(
         Logical comparison operator.
     statistic : {"min", "max", "mean", "std", "var", "sum"}
         Reducer over the resampling period.
-    freq : str
+    freq : Freq
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
 
     Returns

@@ -18,7 +18,7 @@ from xclim.core.options import cfcheck
 
 
 @cfcheck
-def check_valid(var: xr.DataArray, key: str, expected: str | Sequence[str]):
+def check_valid(var: xr.DataArray, key: str, expected: str | Sequence[str]) -> None:
     r"""
     Check that a variable's attribute has one of the expected values and raise a ValidationError if otherwise.
 
@@ -50,11 +50,11 @@ def check_valid(var: xr.DataArray, key: str, expected: str | Sequence[str]):
         )
 
 
-def cfcheck_from_name(varname: str, vardata: xr.DataArray, attrs: list[str] | None = None):
+def cfcheck_from_name(varname: str, vardata: xr.DataArray | None, attrs: list[str] | None = None) -> None:
     """
     Perform cfchecks on a DataArray using specifications from xclim's default variables.
 
-    Only `standard_name` and `cell_methods` are supported, default is to only check `standard_name`.
+    Only "standard_name" and "cell_methods" are supported, default is to only check "standard_name".
 
     Parameters
     ----------
@@ -77,7 +77,7 @@ def cfcheck_from_name(varname: str, vardata: xr.DataArray, attrs: list[str] | No
     if "cell_methods" in data and "cell_methods" in attrs:
         _check_cell_methods(getattr(vardata, "cell_methods", None), data["cell_methods"])
     if "standard_name" in data and "standard_name" in attrs:
-        check_valid(vardata, "standard_name", data["standard_name"])
+        check_valid(vardata, "standard_name", [data["standard_name"]] + data.get("compatible_standard_names", []))
 
 
 @cfcheck

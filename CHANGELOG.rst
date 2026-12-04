@@ -2,28 +2,89 @@
 Changelog
 =========
 
-v1.0.0 (unreleased)
--------------------
-Contributors to this version: Trevor James Smith (:user:`Zeitsperre`), Pascal Bourgault (:user:`aulemahal`), Éric Dupuis (:user:`coxipi`), Sarah Gammon (:user:`SarahG-579462`), Baptiste Hamon (:user:`baptistehamon`).
+`Unreleased <https://github.com/Ouranosinc/xclim>`_ (latest)
+------------------------------------------------------------
+Contributors to this version: Pascal Bourgault (:user:`aulemahal`).
+
+New indicators and features
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+* The standard name checks of indicators now includes standard name aliases and standard names of quantities that are implicitly convertible to the expected one (for example liquid precipitation rates instead of precipitation flux). (:issue:`2480`, :pull:`2482`).
+
+Breaking changes
+^^^^^^^^^^^^^^^^
+* Deprecated argument ``copy`` of ``xclim.core.calendar.percentile_doy``. It now defaults to not copying in the percentile calculation if a copy was already done in the data preparation or to copy if the preparation yielded a read-only array (only possible with xarray > 2026.09). (:issue:`2390`, :pull:`2483`).
+
+Bug fixes
+^^^^^^^^^
+* Fix computing indicators in threads other than the main one after incomplete thread-safe options implementation in :pull:`2477`. (:issue:`2484`, :pull:`2485`).
+
+Internal changes
+^^^^^^^^^^^^^^^^
+* ``xclim.core.utils.calc_perc`` ignores ``copy=False`` if the passed array is read-only. (:issue:`2390`, :pull:`2483`).
+
+.. _changes_1.0.1:
+
+`v1.0.1 <https://github.com/Ouranosinc/xclim/tree/v1.0.1>`_ (2026-11-23)
+------------------------------------------------------------------------
+Contributors to this version: Pascal Bourgault (:user:`aulemahal`), Trevor James Smith (:user:`Zeitsperre`), Mark L. Morrissey (:user:`klemmeri`), Éric Dupuis (:user:`coxipi`).
+
+New indicators and features
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+* New ``version_deprecated`` attribute now indicates when Indicators are being deprecated. It optionally accepts a tuple with the version of `xclim` when the deprecation was announced along with the name of an alternative Indicator or 'None'. (:issue:`2471`, :pull:`2475`).
+
+Breaking changes
+^^^^^^^^^^^^^^^^
+* `numbagg` is now a required dependency, replacing `bottleneck` (now an optional "performance" dependency; `$ pip install xclim[performance]`). (:issue:`2459`, :pull:`2461`).
+* ``xclim.atmos.standardized_precipitation_index`` now defaults to the two-parameter gamma distribution. (:issue:`2456`, :pull:`2476`).
+
+Bug fixes
+^^^^^^^^^
+* ``potential_evapotranspiration`` with method "TW48" now computes the Thornthwaite heat index once, from the monthly normals of a reference period set by the new ``ref_start`` and ``ref_end`` arguments (default: the whole input), instead of recomputing it each year, which damped warming-driven PET trends. Monthly totals are also scaled by the number of days in the month. (:issue:`2463`, :pull:`2464`).
+* ``heat_index`` now follows the full NWS procedure (simple formula below 80 °F, low- and high-humidity adjustments) instead of applying the Rothfusz regression alone, which erred by up to about 5 °C between 20 °C and 27 °C. (:issue:`2463`, :pull:`2464`).
+* ``potential_evapotranspiration`` with method "FAO_PM98" now computes the slope of the saturation vapour pressure curve at the mean temperature (FAO-56 Eq. 13). (:issue:`2463`, :pull:`2464`).
+* Fixed links in indicator search page. (:issue:`2466`, :pull:`2467`).
+* Setting options with ``set_options`` is now thread-safe. New top-level function ``get_options`` to retrieve values. (:issue:`2470`, :pull:`2477`).
+* Re-added ``xclim.indicators.atmos.effective_growing_degree_days`` and ``xclim.indicators.land.melt_and_precip_max`` to their respective `__all__` configurations. These were mistakenly omitted during the migration effort to `xclim` v1.0. (:issue:`2469`, :pull:`2474`).
+
+Internal changes
+^^^^^^^^^^^^^^^^
+* CI and boilerplate housekeeping adjustments. (:pull:`2460`):
+    * Clearer directives concerning AI involvement have been added to `AGENTS.md` and `PULL_REQUEST_TEMPLATE.md`.
+    * The suggested invocation for running doctests has been simplified in `CONTRIBUTING.rst` and `Makefile`.
+    * Corrections made to CI triggers and deployment environments.
+* Convenience CLI tool ``$ xclim release_notes`` now supports a ``-l/--last-release`` flag for truncating the changelog to entries found in the last stable release. (:pull:`2460`).
+* Standardized indices are now tested against `numbagg` instead of `bottleneck`. (:pull:`2468`).
+* `xclim` now includes a `py.typed` file to signal to downstream code analysis tools that the library is fully type-checked. (:issue:`2472`, :pull:`2473`).
+
+.. _changes_1.0.0:
+
+`v1.0.0 <https://github.com/Ouranosinc/xclim/tree/v1.0.0>`_ (2026-11-04)
+------------------------------------------------------------------------
+Contributors to this version: Trevor James Smith (:user:`Zeitsperre`), Pascal Bourgault (:user:`aulemahal`), Éric Dupuis (:user:`coxipi`), Sarah Gammon (:user:`SarahG-579462`), Baptiste Hamon (:user:`baptistehamon`), Juliette Lavoie (:user:`juliettelavoie`), Charles Lu (:user:`Lu-Charles`), Kobe Vandelanotte (:user:`kobebryant432`), Ludwig Lierhammer (:user:`ludwiglierhammer`).
 
 Announcements
 ^^^^^^^^^^^^^
 This release constitutes a major breaking change from the previous stable release (`v0.x`) and introduces several new features, enhancements, and API changes.
 Users are strongly encouraged to review the breaking changes section below to ensure compatibility with their existing codebases.
 Documentation has been updated to reflect these changes as well as to help existing users migrate to the new version.
+See :ref:`transition_v1:Differences between v0 and v1` for a summary of the breaking changes and guidance on how to transition to xclim v1.
 The `xclim` library is now considered to be production-level stable.
+`xclim` functions and objects have been fully overhauled for `mypy`/`ty` typing-compliance (:issue:`1719`, :pull:`2425`).
 
 Major changes
 ^^^^^^^^^^^^^
-* Module ``xclim.indices``  has been renamed to ``xclim.compute``. The functions made to build indicators are now called "[index-like] compute functions" and the word "indices" is now avoided as much as possible. (:issue:`2320`, :pull:`2330`).
+* Module ``xclim.indices`` has been renamed to ``xclim.compute``. The functions made to build indicators are now called "[index-like] compute functions" and the word "indices" is now avoided as much as possible. (:issue:`2320`, :pull:`2330`).
 * Major refactor of ``xclim.indices.generic`` to reduce duplication and harmonize signatures. (:pull:`2258`):
     * Generic functions from ``clix-meta`` are now in their own submodule ``xclim.indices.clix`` and some indicators in ``xclim.cf`` have changed to reflect changes in standards.
     * A summary of the changes can be found `in this comment <https://github.com/Ouranosinc/xclim/pull/2258#issuecomment-3473430173>`_.
-* Refactor of the ``xclim.core.indicator.Indicator`` class itself  (:pull:`2397`). Most breaking changes are:
-    * Output attributes are stored in ``Indicator.attrs`` (renamed from ``cf_attrs``), which is a list of ``xclim.core.indicator.Output`` objects (not dictionaries).
-    * Removal of ``Indicator.from_dict``. Renamed ``Indicator.translate_attrs`` to ``Indicator.translate``.
+* Refactor of the ``xclim.core.indicator.Indicator`` class itself (:pull:`2397`). Most breaking changes are:
+    * Indicators return ``Dataset`` by default, option ``as_dataset`` is now True by default (:issue:`2410`, :pull:`2414`).
+    * Output metadata are stored in ``Indicator.outputs`` (renamed from ``cf_attrs``), which is a list of ``xclim.core.indicator.Output`` objects (not dictionaries), which have a ``.attrs`` property holding the attributes (:pull:`2426`).
+    * Renamed ``Indicator.translate_attrs`` to ``Indicator.translate``.
     * The ``xclim.core.indicator.registry`` now holds ``Indicator`` _instances_ (not classes) and is case-insensitive.
-    * "Virtual submodules" were transformed into ``xclim.core.collection.IndicatorCollection`` instances (and not actual python modules). Indicators created this way automatically have the collection's name prepended to their identifier.
+    * "Virtual submodules" were transformed into ``xclim.core.collection.IndicatorCollection`` instances (and not actual python modules). Indicators created this way automatically have the collection's name prepended to their identifier. Indicators created in the context of a collection are not registered by default. (:pull:`2415`).
+    * Copying/Subclassing an existing indicator is now done through ``Indicator.copy``, method ``Indicator.from_dict`` is deprecated. (:pull:`2424`).
+    * Indicators will now add an ``xclim_description`` attribute to all their outputs. This is similar to the ``history`` that is now only appended to output datasets, but excludes datetime and `xclim`'s version. It does not append any input metadata. (:pull:`2431`).
 
 New indicators and features
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -32,6 +93,20 @@ New indicators and features
     * Open `date_bounds` and `doy_bounds` are now supported (i.e., `None` as start or end).
     * The `include_doy_bounds_nans` argument has been added to control whether NaN values in the bounds should be filled or not. When set to `True`, missing values in the start or end bounds are replaced by the start and end of the period, respectively.
     * The `bounds_freq` argument has been added to allow users to specify the frequency to use when using open `date_bounds`.
+* Added multimember support through new argument 'dim' and new test 'signal-to-noise' for ``xclim.ensembles.robustness_fractions`` (:pull:`2411`).
+* `IndicatorCollection` yaml specifications updates:
+    * New ``bases`` section for defining indicator classes to reuse in defining the ones in the ``indicators`` section (:pull:`2415`).
+    * Fields ``base`` and ``compute`` can now be a "qualified name" of an object to be imported dynamically, or the qualified name of an indicator with its submodule/realm. Ex: ``atmos.precip_accumulation``, which was previously referred by its identifier ``prcptot`` (:pull:`2415`).
+* New arguments ``validity_ranges`` and ``hurs_cap_min`` in indicator ``universal_thermal_climate_index`` (UTCI).
+  In accordance with recommendations from Bröde et al. (2012), default validity upper bounds were increased for ``tas - mrt`` (from 30°C to 70°C) and ``sfcWind`` (from 17 to 30.3 m/s) and capping is now enabled by default (``sfcWind`` to a minimum of 0.5 m/s and of ``hurs`` to a minimum of 5 %). (:issue:`2400`, :pull:`2432`).
+* `xclim` supports passing of all `Quantified`-like objects to all functions (:issue:`1726`, :pull:`2425`).
+
+Bug fixes
+^^^^^^^^^
+* Handling of ``units_metadata`` has been updated. (:pull:`2431`).
+    * In ``convert_units_to``, if the source is known to be "on-scale" or "difference" but the target is ambiguous, the source's metadata is preserved.
+    * When "difference" units are formatted to string, CF symbols are more consistently used.
+* ``potential_evapotranspiration`` with ``method="DA02"`` now returns NaN instead of 0 where inputs are missing. (:issue:`2448`).
 
 Breaking changes
 ^^^^^^^^^^^^^^^^
@@ -50,27 +125,42 @@ Breaking changes
     * ``xclim.indicators.convert.tg`` -> ``xclim.indicators.convert.mean_temperature_from_max_and_min``
 * The required versions for many core dependencies have been updated: `numba` (>=0.60.0), `numpy` (>=2.0), `pip` (>=26.1), `scikit-learn` (>=1.5.0), `xarray` (>=2024.6.0,!=2024.10.0). (:pull:`2355`).
 * `pre-commit` has been replaced by `prek`. `prek` is a `pre-commit-config.yml` compatible reimplementation built in Rust. (:pull:`2355`).
-* Approximate method `APP` not allowed anymore when using the `genextreme` distribution for standardized indices (e.g. ``xclim.indicators.atmos.standardized_precipitation_index`` and similar indicators).
+* The approximate method `APP` is no longer allowed when using the `genextreme` distribution for standardized indices (e.g. ``xclim.indicators.atmos.standardized_precipitation_index`` and similar indicators).
 * The output of ``xclim.compute.stats.parametric_cdf`` has a dimension `v` instead `cdf` (`cdf` more appropriately describes the output variable).
 * ``mask_between_doys`` has been renamed to ``select_between_doys``. (:pull:`2374`):
     * The function now returns the selected values instead of a boolean mask.
     * For array-like ``doy_bounds`` without ``time`` dimension, the start and end bounds must now be consecutive according to the frequency (default: ``freq="YS"``). Otherwise, the indexing is invalid and no data are selected.
+* Variable `q` has been renamed to `rivo` in hydrological indicators (``xclim.indicators.land``) to follow modern naming conventions. ``xclim.land.doy_q{min|max}`` are renamed to ``xclim.land.rivo_{min|max}_doy``. (:issue:`2407`, :pull:`2408`).
 * Translation: ``xclim.core.locales.get_local_attrs`` has been rewritten and only accepts a single "locale" now. Locale dictionaries are now case-insensitive. (:pull:`2397`).
+* Replace hard-coded length of period to actually use the length of the input in test `ipcc-ar6-c` of ``xclim.ensembles.robustness_fractions``. (:pull:`2411`, :issue:`2406`).
+* ``xclim.compute.fit`` now avoids adding an extra white space when there are more than one shape parameter, which changes the coordinate to be expected. (:pull:`2428`).
+* Documentation targets for functions, classes, and variables no longer link to the `sphinx-autodoc` module mappings. All historical hyperlinks to `apidoc` will no longer function as expected. The user api pages have been refactored to help navigation. (:pull:`2424`).
+* ``xclim.core.indicator`` has been refactored into its own submodule. All publicly-documented members remain accessible via `xclim.core.indicator` imports. (:pull:`2424`).
 
 Internal changes
 ^^^^^^^^^^^^^^^^
+* ``xclim.compute.run_length.keep_longest_run`` uses run boundaries to select the longest run for boolean and numeric 0/1 inputs, avoiding intermediate floating-point arrays while preserving existing results. (:issue:`2131`, :pull:`2433`).
 * The `Makefile` has been adjusted to install libraries in advance (via ``python -m pip install --silent --group ...``) when attempting to run commands reliant on specific Python tools. (:pull:`2316`).
 * `tox.toml` has been updated to use ``dependency-groups`` to determine necessary libraries needed for environments, and relies entirely on the `Makefile` for running checks. (:pull:`2316`).
 * Documentation has been adjusted to reflect changes to environment setup required by developers/contributors. (:pull:`2316`).
 * The `Makefile` now defines typing-relevant checks (``make typing``; dependent on ``make install-typing``) that are enforced in GitHub Workflows. (:pull:`2355`).
 * Call signature typing for many indices have been better identified. The ``cast`` function (used to force expected variable types of internal objects) is now less prevalent within the code base. (:pull:`2355`).
 * `tox.toml` now uses the build-composition API, requiring `tox >=4.52.0`. (:pull:`2355`).
-* The LaTeX formulas and tables of many indice docstrings were failing to render in ReadTheDocs due to small syntax typos. These have been addressed. (:pull:`2355`).
+* The LaTeX formulas and tables of many indices docstrings were failing to render in ReadTheDocs due to small syntax typos. These have been addressed. (:pull:`2355`).
 * A page has been added to the documentation (`governance.rst`) that describes the method through which decisions concerning `xclim` are made as well as the responsibilities of maintainers. (:pull:`2391`).
 * The security policy now details a brief security assurance that discusses the measures taken to ensure source code and package integrity. (:pull:`2391`).
-* Removed ``swe_series`` unused fixture.
 * Updated `pylint` to use v4.0+ standards and addressed several small linting issues. (:pull:`2409`).
 * Project metadata now compatible with `flit >=4.0` standards. (:pull:`2412`).
+* On `bump release`, the `CHANGELOG.rst` file is now automatically updated to set the version title and release date. (:pull:`2413`).
+* `AUTHORS.rst` is now bundled in the `license-files` of packaged wheels. (:pull:`2413`).
+* `make autodoc-custom-index` has been removed in favour of `make autodoc-noindex`. `make docs` and other `sphinx` targets now use the new 'noindex' variant. (:pull:`2424`).
+* Testing of ``standardized_precipitation_index`` (SPI) was adjusted to re-enable bottleneck, which was disabled by xarray 2026.09. (:pull:`2446`).
+* The mypy type checking has been added to the pre-commit configurations (:issue:`1719`, :pull:`2425`).
+* Many docstring, call signatures, and returns have been revised to ensure that internal typing is consistent across the entire library (:pull:`2425`).
+* `xclim` is now fully compliant with Semantic Versioning v2.0. The `dev` tag has been retired while `-beta` and `-rc` version tags will be used moving forward. (:pull:`2434`):
+    * `bump-my-version` has been updated to `>=1.6.0` to make use of the `bump version --to` flag.
+* Publishing workflows now use a two-step process and generate SLSA build provenance attestations (using `actions/attest`) when publishing distributions to TestPyPI and PyPI. (:pull:`2455`)
+* The minimum support version of `pytest` is now `>=9.2.0`. Running doctests now uses the new `--confcutdir` flag for selectively loading `xclim/testing/conftest.py` configurations. (:pull:`2455`).
 
 v0.62.0 (2026-08-17)
 --------------------
@@ -1845,11 +1935,13 @@ New features and enhancements
 * A convenience function (``xclim.core.dataflags.ecad_compliant``) is also offered as a method for asserting that data adheres to all relevant ECAD/ICCLIM checks. For more information on usage, consult the docstring/documentation.
 * A new utility "``dataflags``" is also available for performing fast quality control checks from the command-line (`xclim dataflags --help`). See the CLI documentation page for usage examples.
 * Added missing typed call signatures, expected returns and docstrings for many ``xclim.core.calendar`` functions.
+* Generic compute functions now accept `freq=None`: This simply performs the reduction on the full time series instead of resampling. This also applies to functions in ``xclim.compute.run_length``.
 
 Breaking changes
 ^^^^^^^^^^^^^^^^
 * All "ANUCLIM" indices and indicators have lost their `src_timestep` argument. Most of them were not using it and now every function infers the frequency from the data directly. This may add stricter constraints on the time coordinate, the same as for ``xarray.infer_freq``.
 * Many functions found within ``xclim.core.cfchecks`` (``generate_cfcheck`` and ``check_valid_*``) have been removed as existing indicator CF-standard checks and data checks rendered them redundant/obsolete.
+
 
 Bug fixes
 ^^^^^^^^^

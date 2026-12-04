@@ -1,14 +1,5 @@
-"""
-Indicator Utilities
-===================
-
-The `Indicator` class wraps computations with pre- and post-processing functionality. Prior to computations,
-the class runs data and metadata health checks. After computations, the class masks values that should be considered
-missing and adds metadata attributes to the output.
-
-There are many ways to construct indicators. A good place to start is
-`this notebook <notebooks/extendxclim.ipynb#Defining-new-indicators>`_.
-"""  # numpydoc ignore=GL07
+# pylint: disable=too-many-lines
+"""Indicator class definition."""
 
 from __future__ import annotations
 
@@ -24,17 +15,17 @@ from dataclasses import dataclass
 from functools import reduce
 from inspect import _empty as _empty_default
 from itertools import zip_longest
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
-import xarray
+import xarray as xr
 from docstring_parser import parse_from_object
-from xarray import DataArray, Dataset
 
 import xclim.core.locales as xloc
 from xclim.core import (
     KIND_ANNOTATION,
     VARIABLES,
+    Freq,
     InputKind,
     MissingVariableError,
     ValidationError,
@@ -45,6 +36,7 @@ from xclim.core import (
 from xclim.core.calendar import parse_offset, select_time
 from xclim.core.cfchecks import cfcheck_from_name
 from xclim.core.formatting import (
+    AttrFormatter,
     capitalize_free_text,
     default_formatter,
     gen_call_string,
@@ -57,15 +49,35 @@ from xclim.core.options import (
     METADATA_LOCALES,
     MISSING_METHODS,
     MISSING_OPTIONS,
-    OPTIONS,
+    get_options,
     set_options,
 )
 from xclim.core.units import check_units, convert_units_to, declare_units, units
 from xclim.core.utils import CaseInsensitiveDict, split_auxiliary_coordinates
 
 # Indicators registry
-registry = CaseInsensitiveDict()  # Main indicator registry
-base_registry = {}  # Base classes registry
+# These can't be documented directly here because of sphinx's https://github.com/sphinx-doc/sphinx/issues/6495
+registry = CaseInsensitiveDict()
+base_registry = {}
+
+
+__all__ = [
+    "CheckMissingIndicator",
+    "Daily",
+    "Hourly",
+    "IndexWrapper",
+    "IndexingIndicator",
+    "Indicator",
+    "IndicatorBase",
+    "Output",
+    "Parameter",
+    "ReducingIndicator",
+    "ResamplingIndicator",
+    "ResamplingIndicatorWithIndexing",
+    "StandardizedIndexes",
+    "base_registry",
+    "registry",
+]
 
 
 # Sentinel class for unset properties of Indicator's parameters."""
@@ -74,7 +86,7 @@ class _empty:  # pylint: disable=too-few-public-methods
 
 
 @dataclass
-class Parameter:
+class Parameter:  # pylint: disable=too-many-instance-attributes
     """
     Object representing an indicator's parameter.
 
@@ -96,12 +108,12 @@ class Parameter:
     kind: InputKind
     default: Any = _empty_default
     # Name of the compute function's argument corresponding to this parameter.
-    compute_name: str = _empty
+    compute_name: str = _empty  # type: ignore[assignment]
     description: str = ""
-    units: str = _empty
-    choices: set = _empty
-    value: Any = _empty
-    annotation: str = _empty
+    units: str = _empty  # type: ignore[assignment]
+    choices: set = _empty  # type: ignore[assignment]
+    value: Any = _empty  # type: ignore[assignment]
+    annotation: str = _empty  # type: ignore[assignment]
 
     def update(self, other: dict) -> None:
         """
@@ -164,7 +176,7 @@ class Parameter:
         """
         if self.injected:
             return deepcopy(self.value)
-        out = {
+        out: dict[str, Any] = {
             "kind": self.kind.value,  # Get the int.
             "description": self.description,
         }
@@ -203,6 +215,9 @@ class Parameter:
         if self.units is not _empty:
             unit = f" [Required units : {self.units}]"
 
+        if "Default: " in default and "Default: " in self.description:
+            self.description = re.sub(r"Default: .*?\.(?!\d)", "", self.description)
+
         return f"{name or self.compute_name} : {annot}\n {self.description}{default}{unit}"
 
     def _gen_signature(self, name: str | None = None) -> inspect.Parameter:
@@ -210,19 +225,23 @@ class Parameter:
         name = name or self.compute_name
         if self.kind == InputKind.KWARGS:
             return inspect.Parameter(name, kind=inspect.Parameter.VAR_KEYWORD)
-        if self.kind in [InputKind.VARIABLE, InputKind.OPTIONAL_VARIABLE]:
-            kind = inspect.Parameter.POSITIONAL_OR_KEYWORD
-        else:
-            kind = inspect.Parameter.KEYWORD_ONLY
+        kind = (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD
+            if self.kind in (InputKind.VARIABLE, InputKind.OPTIONAL_VARIABLE)
+            else inspect.Parameter.KEYWORD_ONLY
+        )
         annot = self.annotation if self.annotation is not _empty else KIND_ANNOTATION[self.kind]
         return inspect.Parameter(name, kind=kind, default=self.default, annotation=annot)
 
 
-class Output(dict):  # numpydoc ignore=PR01
-    """Dictionary metadata for the output of an indicator."""
+class Output:  # numpydoc ignore=PR01
+    """Metadata for the output of an indicator."""
 
     var_name: str | None
     """Output variable name."""
+
+    attrs: dict
+    """Output variable attributes."""
 
     dimensionality: str | None
     """Dimensionality specification, similar but not necessarily compatible with pint."""
@@ -239,10 +258,11 @@ class Output(dict):  # numpydoc ignore=PR01
         dimensionality: str | None = None,
         units: str | None = None,
         units_metadata: str | None = None,
-        **kwargs,
+        attrs: dict | None = None,
+        **attrs_kwargs,
     ):
         """
-        Create an output attributes dictionary.
+        Create an output metadata store.
 
         Parameters
         ----------
@@ -255,15 +275,24 @@ class Output(dict):  # numpydoc ignore=PR01
             Units of the output. When set, the indicator computation will explicitly convert the output.
         units_metadata : str, optional
             Additional CF metadata for the units.
-        **kwargs
-            Any other attribute describing the metadata, which will be added as attributes.
-            Usually, output variable will use `standard_name`, `long_name` and `description`.
+        attrs :  dict, optional
+            Attributes describing the metadata, which will be added as attribute on the compute xr.DataArray.
+            Usually, indicators will set `standard_name` (if there's one), `long_name` and `description`.
+        **attrs_kwargs : Any
+            Attributes can also be passed as kwargs.
         """
         self.var_name = var_name
         self.dimensionality = dimensionality
         self.units = units
         self.units_metadata = units_metadata
-        super().__init__(**kwargs)
+        attrs = attrs or {}
+        for field in ["var_name", "dimensionality", "units", "units_metadata"]:
+            if field in attrs:
+                raise ValueError(
+                    f"Field `{field}` can't be passed through `attrs` when initializing an indicator Output,"
+                    "pass it directly instead."
+                )
+        self.attrs = attrs | attrs_kwargs
 
     @property
     def meta(self) -> dict:
@@ -282,22 +311,54 @@ class Output(dict):  # numpydoc ignore=PR01
             "units_metadata": self.units_metadata,
         }
 
+    def get(self, key: str, default: Any | None = None) -> Any:
+        """
+        Convenience method to access any metadata element.
+
+        This method acts as if the ``Output`` object was a single dictionary of all metadata elements and attributes.
+
+        Parameters
+        ----------
+        key : str
+            Name of the metadata element (or attribute) to return.
+            If `key` is not one of "var_name", "dimensionality",
+            "units" or "units_metadata" it is searched in `self.attrs`.
+        default : Any, optional
+            If the key is not found, default value to return.
+
+        Returns
+        -------
+        Any
+            The corresponding value, or `default` if the key isn't found.
+        """
+        if key in self.meta:
+            return self.meta[key]
+        return self.attrs.get(key, default)
+
+    def __getitem__(self, key):
+        """Convenience method to access any metadata element."""
+        res = self.get(key, _empty)
+        if res is _empty:
+            raise KeyError(key)
+        return res
+
     def __or__(self, other):
         """Dict-style merging via the OR operator."""
         meta = self.meta
         if isinstance(other, Output):
             other_meta = other.meta
-            other_attrs = dict(other)
+            other_attrs = other.attrs
         else:
             other_meta = {k: v for k, v in other.items() if k in meta}
-            other_attrs = {k: v for k, v in other.items() if k not in meta}
-        merged = (meta | other_meta) | (dict(self) | other_attrs)
-        return self.__class__(**merged)
+            other_attrs = other.get("attrs", {}) | {k: v for k, v in other.items() if k not in meta and k != "attrs"}
+        merged_meta = {k: v if other_meta.get(k) is None else other_meta[k] for k, v in self.meta.items()}
+        merged_attrs = self.attrs | other_attrs
+        return self.__class__(**merged_meta, **merged_attrs)
 
     def __repr__(self):
         """Readable representation."""
         meta = ", ".join(f"{k}='{v}'" for k, v in self.meta.items() if k != "var_name" and v is not None)
-        attrs = ", ".join(f"{k}='{v}'" for k, v in self.items())
+        attrs = ", ".join(f"{k}='{v}'" for k, v in self.attrs.items())
         return f"<{self.__class__.__name__} {self.var_name or '[unnamed]'} ({meta}) : {attrs}>"
 
     def _gen_doc(self, multiple_returns: bool = True) -> str:
@@ -309,6 +370,7 @@ class Output(dict):  # numpydoc ignore=PR01
         multiple_returns: bool
             If True and the `var_name` is defined, it is added at the beginning of the string.
             The numpydoc style forbids adding an output name if there's only one output.
+            Default: bool.
 
         Returns
         -------
@@ -323,11 +385,11 @@ class Output(dict):  # numpydoc ignore=PR01
             dim = f", [{self.units}]"
         elif self.dimensionality:
             dim = f", {self.dimensionality}"
-        sname = "" if self.get("standard_name") is None else f"{self['standard_name']}, "
+        sname = "" if self.attrs.get("standard_name") is None else f"{self.attrs['standard_name']}, "
         add = "."
-        if other := (set(self.keys()) - {"standard_name", "long_name"}):
-            add = f". With additional attributes: {', '.join([f'**{k}**: ``{self[k]}``' for k in other])}"
-        return f"{name}xarray.DataArray{dim}\n  {sname}{self.get('long_name', '')}{add}"
+        if other := (set(self.attrs.keys()) - {"standard_name", "long_name"}):
+            add = f". With additional attributes: {', '.join([f'**{k}**: ``{self.attrs[k]}``' for k in other])}"
+        return f"{name}xarray.DataArray{dim}\n  {sname}{self.attrs.get('long_name', '')}{add}"
 
 
 class IndexWrapper:  # numpydoc ignore=PR01
@@ -360,22 +422,22 @@ class IndexWrapper:  # numpydoc ignore=PR01
     :py:class:`~xclim.core.indicator.Parameter`.
     """
 
-    attrs: list[Output]  # Returns section
+    outputs: list[Output]  # Returns section
     """List of output metadata."""
 
-    def __new__(cls, compute):
+    def __new__(cls, compute: Callable) -> IndexWrapper:
         """
         Create an IndexWrapper from a compute function.
 
         Parameters
         ----------
-        compute : callable
+        compute : Callable
           A function, annotated, documentated and wrapped by :py:func:`xclim.core.units.declare_units`
           as explained in :ref:`notebooks/extendxclim:Defining new index-like compute functions`.
 
         Returns
         -------
-        dict
+        IndexWrapper
           Metadata extracted from the function.
         """
         doc = parse_from_object(compute)
@@ -387,10 +449,10 @@ class IndexWrapper:  # numpydoc ignore=PR01
             abstract = ""
         elif "\n\n" in doc.description:
             title, abstract, *_ = doc.description.split("\n\n")
-            title = title.replace("\n", " ")
-            abstract = abstract.replace("\n", " ")
+            title = title.replace("\n", " ").replace('"', "'")
+            abstract = abstract.replace("\n", " ").replace('"', "'")
         else:
-            title = doc.description.replace("\n", " ")
+            title = doc.description.replace("\n", " ").replace('"', "'")
             abstract = ""
 
         doc_params = {p.arg_name.replace("*", ""): p for p in doc.params}
@@ -415,7 +477,7 @@ class IndexWrapper:  # numpydoc ignore=PR01
             description = ""
             choices = _empty
             if name in doc_params:
-                description = doc_params[name].description.replace("\n", " ")
+                description = doc_params[name].description.replace("\n", " ").replace('"', "'")
 
                 choices_raw = None
                 docannot = doc_params[name].type_name.strip()
@@ -446,8 +508,8 @@ class IndexWrapper:  # numpydoc ignore=PR01
                 compute_name=compute_name,
                 units=units,
                 description=description,
-                choices=choices,
-                annotation=annotation,
+                choices=choices,  # type: ignore[arg-type]
+                annotation=annotation,  # type: ignore[arg-type]
             )
 
         # Parse outputs
@@ -462,9 +524,9 @@ class IndexWrapper:  # numpydoc ignore=PR01
         references = ""
         for section in doc.meta:
             if section.args == ["notes"]:
-                notes = section.description
+                notes = section.description.replace('"', "'")
             elif section.args == ["references"]:
-                references = section.description
+                references = section.description.replace('"', "'")
 
         new = type(
             cls.__name__,
@@ -473,7 +535,7 @@ class IndexWrapper:  # numpydoc ignore=PR01
                 "title": title,
                 "abstract": abstract,
                 "_all_parameters": inputs,
-                "attrs": outputs,
+                "outputs": outputs,
                 "notes": notes,
                 "references": references,
                 "compute": staticmethod(compute),
@@ -496,10 +558,10 @@ class IndexWrapper:  # numpydoc ignore=PR01
         int
             The number of outputs.
         """
-        return len(self.attrs)
+        return len(self.outputs)
 
     @property
-    def parameters(self) -> Mapping[str, Parameter]:
+    def parameters(self) -> dict[str, Parameter]:
         """
         Dictionary of controllable (non-injected) parameters.
 
@@ -513,7 +575,7 @@ class IndexWrapper:  # numpydoc ignore=PR01
         return {name: param for name, param in self._all_parameters.items() if not param.injected}
 
     @property
-    def injected_parameters(self) -> Mapping[str, Any]:
+    def injected_parameters(self) -> dict[str, Any]:
         """
         Dictionary of all injected parameters (values).
 
@@ -534,7 +596,7 @@ class IndexWrapper:  # numpydoc ignore=PR01
         bool
             True if the indicator is generic.
         """
-        return not hasattr(self.compute.__wrapped__, "in_units")
+        return not hasattr(self.compute.__wrapped__, "in_units")  # type: ignore[attr-defined]
 
     def _extra_doc(self) -> list[str]:
         """
@@ -550,7 +612,15 @@ class IndexWrapper:  # numpydoc ignore=PR01
 
         source = []
         if hasattr(self.compute, "__module__"):
-            source.append(f"Based on function :py:func:`~{self.compute.__module__}.{self.compute.__name__}`.")
+            mod = self.compute.__module__
+            # Special case for compute functions that are imported directly in `compute` and documented that way,
+            # so that autodoc can create a working link
+            if mod.startswith("xclim.compute") and (
+                mod.split(".")[2] == "converters" or mod.split(".")[2].startswith("_")
+            ):
+                source.append(f"Based on function :py:func:`~xclim.compute.{self.compute.__name__}`.")
+            else:
+                source.append(f"Based on function :py:func:`~{mod}.{self.compute.__name__}`.")
         else:
             source.append(f"Based on function {self.compute.__name__}.")
         if self.injected_parameters:
@@ -561,7 +631,7 @@ class IndexWrapper:  # numpydoc ignore=PR01
 
         paramstext = "\n".join([p._gen_doc(name=n) for n, p in self.parameters.items()])
         parameters = f"Parameters\n----------\n{paramstext}"
-        returnstext = "\n".join([o._gen_doc(multiple_returns=len(self.attrs) > 1) for o in self.attrs])
+        returnstext = "\n".join([o._gen_doc(multiple_returns=len(self.outputs) > 1) for o in self.outputs])
         returns = f"Returns\n-------\n{returnstext}"
 
         extra_sections = []
@@ -583,7 +653,7 @@ class IndexWrapper:  # numpydoc ignore=PR01
         parameters = []
         for name, param in self.parameters.items():
             parameters.append(param._gen_signature(name=name))
-        ret_ann = DataArray if self.n_outs == 1 else tuple[(DataArray,) * self.n_outs]  # ty: ignore[invalid-type-form]
+        ret_ann = xr.DataArray if self.n_outs == 1 else tuple[(xr.DataArray,) * self.n_outs]  # ty: ignore[invalid-type-form]
         return inspect.Signature(parameters, return_annotation=ret_ann)
 
     def __init__(self, **kwds):
@@ -594,13 +664,13 @@ class IndexWrapper:  # numpydoc ignore=PR01
 class IndicatorBase(IndexWrapper):
     """Extends IndexWrapper by allowing metadata overrides, adding non-parsable fields and orchestrating computation."""
 
-    identifier: str = None
+    identifier: str | None = None
     """Unique ID identifying this indicator. Mostly for registry purposes."""
 
-    realm: str = None
+    realm: str | None = None
     """General domain of validity of the indicator. Should use the same vocabulary as CMIP."""
 
-    keywords: tuple[str] = ()
+    keywords: list[str] = []
     """
     Keywords describing the indicator and its domains of application.
     Child classes append to the list when inheriting.
@@ -610,9 +680,11 @@ class IndicatorBase(IndexWrapper):
 
     def __new__(cls, **kwds):
         """Create a new indicator but also a new class."""
-        identifier = kwds.get("identifier", cls.identifier)
-        if identifier is None:
-            raise TypeError(f"Missing argument 'identifier' to constructor of {cls.__name__}.")
+        if not kwds:
+            # fast track for copying an indicator with no changes
+            return object.__new__(cls)
+
+        identifier = kwds.get("identifier")
 
         # Need to get this before the IndexWrapper twist
         module = kwds.pop("module", None)
@@ -646,10 +718,10 @@ class IndicatorBase(IndexWrapper):
             compute = declare_units(**new_units)(cls.compute)
             # Update non-variable parameter metadata, assuming previous compute was decorated with
             # `declare_relative_units`, otherwise this does nothing
-            for name, units in compute.in_units.items():
+            for name, _units in compute.in_units.items():
                 if name not in new_units:
                     p = [p for p in parameters.values() if p.compute_name == name][0]
-                    p.units = units
+                    p.units = _units
         else:
             compute = cls.compute
         # Without this, compute becomes a bound method
@@ -659,9 +731,9 @@ class IndicatorBase(IndexWrapper):
         kwds["_all_parameters"] = parameters
 
         # Output Attributes
-        attrs = cls._update_attrs(cls.attrs, kwds.pop("attrs", None))
-        attrs = cls._ensure_correct_attrs(attrs, identifier)
-        kwds["attrs"] = attrs
+        outputs = cls._update_outputs(cls.outputs, kwds.pop("outputs", None))
+        outputs = cls._ensure_correct_outputs(outputs, identifier)
+        kwds["outputs"] = outputs
 
         # Other metadata
         # If these fields were not given, set them from the parsed docstring
@@ -673,7 +745,7 @@ class IndicatorBase(IndexWrapper):
         kwds["keywords"] = tuple((*cls.keywords, *kwds.get("keywords", [])))
 
         # Create new class object
-        new = type(identifier.upper(), (cls,), kwds)
+        new = type((identifier or "UnnamedIndicator").upper(), (cls,), kwds)
 
         # Module is normally set to the file in which the class is defined
         # We are creating classes dynamically, so we allow patching the module to get meaningful metadata
@@ -686,13 +758,13 @@ class IndicatorBase(IndexWrapper):
         return {}
 
     @classmethod
-    def _update_parameters(cls, parameters, new_params, var_mapping):
+    def _update_parameters(cls, parameters: dict, new_params: dict, var_mapping: dict) -> tuple[dict, dict]:
         """
         Merge parent input parameters with passed specifications, rename variables.
 
         Parameters
         ----------
-        parameters : dict of Parameters
+        parameters : dict
             Dict of :py:class:`~xclim.core.indicator.Parameter` objects.
         new_params : dict
             Dict of parameters overrides passed to the indicator constructor (as `parameters`).
@@ -759,13 +831,13 @@ class IndicatorBase(IndexWrapper):
         return parameters, new_units
 
     @classmethod
-    def _ensure_correct_parameters(cls, parameters):
+    def _ensure_correct_parameters(cls, parameters: dict) -> dict:
         """
         Ensure all input parameters are correct.
 
         Parameters
         ----------
-        parameters : dict of Parameters
+        parameters : dict
             Dict of :py:class:`xclim.core.indicator.Parameter` objects.
 
         Returns
@@ -785,56 +857,57 @@ class IndicatorBase(IndexWrapper):
         return dict(sorted(parameters.items(), key=sortkey))
 
     @classmethod
-    def _update_attrs(cls, attrs, new_attrs):
+    def _update_outputs(cls, outputs: list[Output], new_outputs: list[dict] | list[Output] | dict) -> list[Output]:
         """
         Merge parent output attributes with passed specifications.
 
         Parameters
         ----------
-        attrs : list of Output
+        outputs : list of Output
             List of :py:class:`Output` objects.
-        new_attrs : list of dict or list of Output or dict
+        new_outputs : list of dict or list of Output or dict
             The output metadata passed to the indicator constructor.
 
         Returns
         -------
         list of Output
-            The merged list of Output objects, as long as the longest of `attrs` and `new_attrs`.
+            The merged list of Output objects, as long as the longest of `outputs` and `new_outputs`.
         """
-        if not new_attrs:
-            new_attrs = []
-        if isinstance(new_attrs, dict):
-            new_attrs = [new_attrs]
+        if not new_outputs:
+            new_outputs = []
+        if isinstance(new_outputs, dict):
+            new_outputs = [new_outputs]
 
         # Merging is implemented on Output objects as OR
-        return [(oo | nn) for oo, nn in zip_longest(attrs, new_attrs, fillvalue=Output())]
+        return [(oo | nn) for oo, nn in zip_longest(outputs, new_outputs, fillvalue=Output())]
 
     @classmethod
-    def _ensure_correct_attrs(cls, attrs, identifier):
+    def _ensure_correct_outputs(cls, outputs: list[Output], identifier: str | None) -> list[Output]:
         """
         Ensure all output attributes are correct.
 
         Parameters
         ----------
-        attrs : list of Output
+        outputs : list of Output
             List of :py:class:`Output` objects.
-        identifier : str
+        identifier : str or None
             Identifier of the indicator.
 
         Returns
         -------
-        list
-            Same as `attrs`, potentially modified.
+        list of Output
+            Same as `outputs`, potentially modified.
         """
         # For single output, var_name defaults to identifier.
-        if len(attrs) == 1 and attrs[0].var_name is None:
-            attrs[0].var_name = identifier.split(".")[-1]
+        if len(outputs) == 1 and outputs[0].var_name is None and identifier is not None:
+            outputs[0].var_name = identifier.split(".")[-1]
 
         # check if we have var_names for everybody
-        for i, atts in enumerate(attrs, 1):
+        for i, atts in enumerate(outputs, 1):
             if atts.var_name is None:
                 raise ValueError(f"Output #{i} of {identifier} is missing a var_name.")
-        return attrs
+
+        return outputs
 
     def __call__(self, *args, **kwargs):
         """Perform the computation."""
@@ -857,7 +930,7 @@ class IndicatorBase(IndexWrapper):
         with np.errstate(divide="ignore", invalid="ignore"), units.context(self.context):
             outs = self.compute(**args)
 
-        if isinstance(outs, DataArray):
+        if isinstance(outs, xr.DataArray):
             outs = [outs]
         else:  # tuple
             outs = list(outs)
@@ -867,17 +940,16 @@ class IndicatorBase(IndexWrapper):
             )
 
         # Name the outputs and convert to output units
-        for i, atts in enumerate(self.attrs):
-            outs[i] = outs[i].rename(atts.var_name)
-            if atts.units is not None:
-                u = {"units": atts.units}
-                if atts.units_metadata is not None:
-                    u["units_metadata"] = atts.units_metadata
+        for i, outmeta in enumerate(self.outputs):
+            outs[i] = outs[i].rename(outmeta.var_name)
+            if outmeta.units is not None:
+                u = {"units": outmeta.units}
+                if outmeta.units_metadata is not None:
+                    u["units_metadata"] = outmeta.units_metadata
                 outs[i] = convert_units_to(outs[i], u, self.context)
                 # TODO: Should we remove this ? Priority should be given to CF format, no ?
-                outs[i].attrs.update(
-                    **u
-                )  # Override what convert_units_to does, in case atts.units was not CF compliant
+                # Override what convert_units_to does, in case outmeta.units was not CF compliant
+                outs[i].attrs.update(**u)
 
         outs, meta = self._postprocess(outs, das, params, meta)
 
@@ -907,7 +979,7 @@ class IndicatorBase(IndexWrapper):
         return das, params, meta
 
     def _preprocess_and_checks(
-        self, das: dict[str, DataArray], params: dict[str, Any], meta: dict[str, Any]
+        self, das: dict[str, xr.DataArray], params: dict[str, Any], meta: dict[str, Any]
     ) -> tuple[dict, dict, dict]:
         """
         Preprocessing of the input parameters before calling the compute function.
@@ -915,7 +987,7 @@ class IndicatorBase(IndexWrapper):
         Parameters
         ----------
         das : dict
-            Dictionary of variable (DataArray) inputs.
+            Dictionary of variable (xr.DataArray) inputs.
         params : dict
             Dictionary of non-variable inputs.
         meta : dict
@@ -941,7 +1013,7 @@ class IndicatorBase(IndexWrapper):
             if param.compute_name is not _empty:
                 if key in das:
                     args[param.compute_name] = das[key]
-                # elif because some args are in both (percentile DataArrays)
+                # elif because some args are in both (percentile xr.DataArrays)
                 elif key in params:
                     if param.kind == InputKind.KWARGS:
                         args.update(params[key])
@@ -950,17 +1022,17 @@ class IndicatorBase(IndexWrapper):
         return args
 
     def _postprocess(
-        self, outs: list[DataArray], das: dict[str, DataArray], params: dict[str, Any], meta: dict[str, Any]
-    ) -> tuple[list[DataArray], dict]:
+        self, outs: list[xr.DataArray], das: dict[str, xr.DataArray], params: dict[str, Any], meta: dict[str, Any]
+    ) -> tuple[list[xr.DataArray], dict]:
         """
         Postprocessing of the outputs after calling the compute function.
 
         Parameters
         ----------
-        outs : list
-            List of the output DataArrays.
-        das : dict
-            Dictionary of variable (DataArray) inputs.
+        outs : list of xr.DataArray
+            List of the output xr.DataArrays.
+        das : dict of str and xr.DataArray
+            Dictionary of variable (xr.DataArray) inputs.
         params : dict
             Dictionary of non-variable inputs.
         meta : dict
@@ -976,7 +1048,7 @@ class IndicatorBase(IndexWrapper):
         return outs, meta
 
     def _finalize(
-        self, outs: list[DataArray], das: dict[str, DataArray], params: dict[str, Any], meta: dict[str, Any]
+        self, outs: list[xr.DataArray], das: dict[str, xr.DataArray], params: dict[str, Any], meta: dict[str, Any]
     ) -> Any:
         """
         Finalize the computation.
@@ -985,10 +1057,10 @@ class IndicatorBase(IndexWrapper):
 
         Parameters
         ----------
-        outs : list
-            List of the output DataArrays.
-        das : dict
-            Dictionary of variable (DataArray) inputs.
+        outs : list or xr.DataArray
+            List of the output xr.DataArrays.
+        das : dict or str and xr.DataArray
+            Dictionary of variable (xr.DataArray) inputs.
         params : dict
             Dictionary of non-variable inputs.
         meta : dict
@@ -999,12 +1071,16 @@ class IndicatorBase(IndexWrapper):
         Any
             The result from the computation of the indicator.
         """
-        # Return a single DataArray in case of single output
+        # Return a single xr.DataArray in case of single output
         if len(outs) == 1:
             return outs[0]
 
         # Return a NamedTuple for multiple outputs but not as dataset
-        NamedOuts = namedtuple(self.identifier.split(".")[-1], [o.name for o in outs])
+        name = (self.identifier or ".UnnamedIndicator").split(".")[-1]
+        NamedOuts = namedtuple(  # type: ignore[misc]
+            name,
+            [str(o.name) for o in outs],
+        )
         return NamedOuts(*outs)
 
     @classmethod
@@ -1034,7 +1110,7 @@ class _DatasetIO(IndicatorBase):
                 kind=InputKind.DATASET,
                 default=None,
                 description="A dataset with the variables given by name.",
-                annotation=xarray.Dataset,
+                annotation=xr.Dataset,
             )
         }
 
@@ -1045,10 +1121,10 @@ class _DatasetIO(IndicatorBase):
         for name, meta in parameters.items():
             if meta.kind == InputKind.OPTIONAL_VARIABLE:
                 meta.default = None
-                meta.annotation = DataArray | str
+                meta.annotation = xr.DataArray | str
             elif meta.kind == InputKind.VARIABLE:
                 meta.default = name
-                meta.annotation = DataArray | str
+                meta.annotation = xr.DataArray | str
         return super()._ensure_correct_parameters(parameters)
 
     def _parse_arguments(self, kwargs):
@@ -1062,7 +1138,7 @@ class _DatasetIO(IndicatorBase):
                         f"Passing variable names as string requires giving the `ds` dataset (got {name}='{val}')"
                     )
                 if (isinstance(val, str) or val is None) and ds is not None:
-                    # Set default name for DataArray
+                    # Set default name for xr.DataArray
                     key = val or name
 
                     if key in ds:
@@ -1077,30 +1153,13 @@ class _DatasetIO(IndicatorBase):
         return das, params, meta
 
     def _finalize(self, outs, das, params, meta):
-        if OPTIONS[AS_DATASET]:
-            out = Dataset({o.name: o for o in outs})
-            if xarray.get_options()["keep_attrs"] is not False:
+        if get_options()[AS_DATASET]:
+            out = xr.Dataset({o.name: o for o in outs})
+            if xr.get_options()["keep_attrs"] is not False:
                 out.attrs.update(meta.get("dsattrs", {}))
-
-            out.attrs["history"] = update_history(
-                self._history_string(das, params, meta),
-                out,
-                new_name=self.identifier,
-            )
             return out
-        return super()._finalize(outs, das, params, meta)
 
-    def _history_string(self, das, params, meta):
-        """Return a string for history. It will be prefixed by a timestamp and suffixed by xclim's version."""
-        kwargs = {**das}
-        for k, v in params.items():
-            if self._all_parameters[k].injected:
-                continue
-            if self._all_parameters[k].kind == InputKind.KWARGS:
-                kwargs.update(**v)
-            elif self._all_parameters[k].kind != InputKind.DATASET:
-                kwargs[k] = v
-        return gen_call_string(self.identifier, **kwargs)
+        return super()._finalize(outs, das, params, meta)
 
 
 class _DataTreeIterator(_DatasetIO):
@@ -1110,7 +1169,7 @@ class _DataTreeIterator(_DatasetIO):
         added["ds"].description = "A dataset with the variables given by name, or a DataTree of such datasets."
         return added
 
-    def _apply_on_tree_node(self, node: Dataset, *args, **kwargs):
+    def _apply_on_tree_node(self, node: xr.Dataset, *args, **kwargs):
         """Compute this indicator on DataTree node."""
         if not node.data_vars:
             # empty node
@@ -1118,7 +1177,7 @@ class _DataTreeIterator(_DatasetIO):
         return self(*args, ds=node, **kwargs)
 
     def __call__(self, *args, **kwargs):
-        if isinstance(kwargs.get("ds"), xarray.DataTree):
+        if isinstance(kwargs.get("ds"), xr.DataTree):
             dt = kwargs.pop("ds")
             with set_options(as_dataset=True):
                 return dt.map_over_datasets(self._apply_on_tree_node, *args, kwargs=kwargs)
@@ -1139,23 +1198,25 @@ class _MetadataFormatter(_DataTreeIterator):
         outs, meta = super()._postprocess(outs, das, params, meta)
         # Metadata attributes from templates
         parent_attrs = {}
-        if xarray.get_options()["keep_attrs"] is not False and len(das) == 1:
+        if xr.get_options()["keep_attrs"] is not False and len(das) == 1:
             parent_attrs = {k: v for k, v in list(das.values())[0].attrs.items() if k not in self._drop_attrs}
 
+        history = self._gen_xclim_description(das, params, meta)
+
         fmtargs = self._get_formatter_args(das | params, meta)
-        for out, new_attrs in zip(outs, self.attrs, strict=False):
+        for out, outmeta in zip(outs, self.outputs, strict=False):
             out.attrs.update(parent_attrs)
-            formatted = self._format_attrs(
-                new_attrs,
-                fmtargs,
-                meta,
-            )
+            formatted = self._format_attrs(outmeta.attrs, fmtargs, meta, outmeta.var_name)
             if "cell_methods" in parent_attrs and "cell_methods" in formatted:
                 formatted["cell_methods"] = f"{parent_attrs['cell_methods']} {formatted['cell_methods']}"
             out.attrs.update(formatted)
 
-            if "{" in new_attrs.var_name:
-                out.name = default_formatter.format(new_attrs.var_name, **fmtargs).replace(" ", "")
+            if "{" in outmeta.var_name:
+                out.name = default_formatter.format(outmeta.var_name, **fmtargs).replace(" ", "")
+
+            # Add an history-like attribute summarizing computation
+            out.attrs.update(xclim_description=history)
+
         return outs, meta
 
     def _get_formatter_args(self, args, meta):
@@ -1183,8 +1244,8 @@ class _MetadataFormatter(_DataTreeIterator):
                     mba["indexer"] = args.get("freq") or "YS"
             elif is_percentile_dataarray(v):
                 mba.update(get_percentile_metadata(v, k))
-            elif isinstance(v, DataArray):
-                mba[k] = "<an array>"
+            elif isinstance(v, xr.DataArray):
+                mba[k] = f"<{v.name or 'unnamed'} array>"
             else:
                 mba[k] = v
 
@@ -1193,7 +1254,14 @@ class _MetadataFormatter(_DataTreeIterator):
                 mba[param.compute_name] = mba[name]
         return mba
 
-    def _format_attrs(self, attrs, fmtargs, meta=None, formatter=default_formatter):
+    def _format_attrs(
+        self,
+        attrs: dict[str, str],
+        fmtargs: dict[str, Any],
+        meta: dict | None = None,
+        var_name: str | None = None,
+        formatter: AttrFormatter = default_formatter,
+    ) -> dict[str, str]:
         """
         Format attributes with the run-time values of `compute` call parameters.
 
@@ -1202,15 +1270,17 @@ class _MetadataFormatter(_DataTreeIterator):
 
         Parameters
         ----------
-        attrs : Output or dict[str, str]
-            The attributes to format and update. All will be formatted except `units` or `units_metadata`,
-            which were already handled at computation time.
+        attrs : dict[str, str]
+            The attributes to format and update.
         fmtargs : dict[str, Any]
             Arguments to the formatter, as given by :py:meth:`MetadataFormatter._get_formatter_args`.
         meta : dict, optional
             A dictionary of things subclasses can populate and use.
+        var_name : str, optional
+            The name of the variable of which the attributed are being formatted.
         formatter : AttrFormatter
             Plaintext mappings for indicator attributes.
+            Defaults to `default_formatter`.
 
         Returns
         -------
@@ -1219,9 +1289,6 @@ class _MetadataFormatter(_DataTreeIterator):
         """
         out = {}
         for key, val in attrs.items():
-            if key in ["units", "units_metadata"]:
-                continue
-
             if callable(val):
                 val = val(**fmtargs)
 
@@ -1237,7 +1304,7 @@ class _MetadataFormatter(_DataTreeIterator):
 
         Parameters
         ----------
-        args : mapping, optional
+        args : dict, optional
             Arguments as passed to the call method of the indicator.
             If not given, the default arguments will be used when formatting the attributes.
 
@@ -1255,8 +1322,32 @@ class _MetadataFormatter(_DataTreeIterator):
 
         # Format attributes
         fmtargs = self._get_formatter_args(args, {})
-        out["outputs"] = [self._format_attrs(attrs, fmtargs) | attrs.meta for attrs in self.attrs]
+        out["outputs"] = [self._format_attrs(outmeta.attrs, fmtargs) | outmeta.meta for outmeta in self.outputs]
         out["parameters"] = {k: p.json() for k, p in self._all_parameters.items()}
+        return out
+
+    def _gen_xclim_description(self, das, params, meta):
+        """Return a string for history. It will be prefixed by a timestamp and suffixed by xclim's version."""
+        kwargs = {**das}
+        for k, v in params.items():
+            if self._all_parameters[k].injected:
+                continue
+            if self._all_parameters[k].kind == InputKind.KWARGS:
+                kwargs.update(**v)
+            elif self._all_parameters[k].kind != InputKind.DATASET:
+                kwargs[k] = v
+        return gen_call_string(self.identifier, **kwargs)
+
+    def _finalize(self, outs, das, params, meta):
+        out = super()._finalize(outs, das, params, meta)
+        if isinstance(out, xr.Dataset):
+            history = self._gen_xclim_description(das, params, meta)
+            out.attrs["history"] = update_history(
+                history,
+                out,
+                new_name=self.identifier,
+            )
+            return out
         return out
 
 
@@ -1266,15 +1357,15 @@ class _LocaleMetadataFormatter(_MetadataFormatter):
     _translatable_attrs = ["long_name", "description", "comment"]
     _translatable_props = ["title", "abstract"]
 
-    def _format_attrs(self, attrs, fmtargs, meta=None, formatter=default_formatter):
+    def _format_attrs(self, attrs, fmtargs, meta=None, var_name=None, formatter=default_formatter):
         out = super()._format_attrs(attrs, fmtargs, meta, formatter)
-        for loc in OPTIONS[METADATA_LOCALES]:  # ty: ignore[not-iterable]
+        for loc in get_options()[METADATA_LOCALES]:
             out.update(
                 super()._format_attrs(
                     xloc.get_local_attrs(
                         [self.identifier] + self.get_parent_ids(),
                         locale=loc,
-                        var_name=attrs.var_name,
+                        var_name=var_name,
                         names=self._translatable_attrs,
                         append_locale_name=True,
                     ),
@@ -1297,15 +1388,15 @@ class _LocaleMetadataFormatter(_MetadataFormatter):
             xloc.get_local_attrs(
                 [self.identifier] + self.get_parent_ids(),
                 locale=locale,
-                var_name=atts.var_name,
+                var_name=outmeta.var_name,
                 names=self._translatable_attrs,
                 append_locale_name=False,
             )
-            for atts in self.attrs
+            for outmeta in self.outputs
         ]
         if fill_missing:
-            for attrs, en_attrs in zip(out["attrs"], self.attrs, strict=True):
-                for k, v in en_attrs.items():
+            for attrs, outmeta in zip(out["attrs"], self.outputs, strict=True):
+                for k, v in outmeta.attrs.items():
                     if k not in attrs and k in self._translatable_attrs:
                         attrs[k] = v
         return out
@@ -1314,16 +1405,22 @@ class _LocaleMetadataFormatter(_MetadataFormatter):
 class _DeprecationWarner(_LocaleMetadataFormatter):
     """Adds possibility to warn about a deprecated indicator."""
 
-    _version_deprecated = ""
+    version_deprecated: tuple[str, str] | None = None
+    """
+    If set, this indicator is deprecated and an alternative should be used.
+
+    This is a two-string tuple giving the first version of xclim in which this indicator was deprecated
+    as well as the name of a suggested alternative indicator, if any.
+    """
 
     def __call__(self, *args, **kwargs):
-        if self._version_deprecated:
-            alternative = ""
-            if isinstance(self._version_deprecated, tuple):
-                vv, other = self._version_deprecated
+        if self.version_deprecated:
+            vv, other = self.version_deprecated
+            if other:
                 alternative = f"Please use {other} instead. "
             else:
-                vv = self._version_deprecated
+                alternative = ""
+
             warnings.warn(
                 f"`{self.title}` is deprecated as of `xclim` v{vv} and will be removed in a future release. "
                 f"{alternative} See the `xclim` release notes for more information: "
@@ -1332,6 +1429,30 @@ class _DeprecationWarner(_LocaleMetadataFormatter):
                 stacklevel=3,
             )
         return super().__call__(*args, **kwargs)
+
+    def json(self, args: dict | None = None) -> dict:
+        """
+        Return a serializable dictionary representation of the indicator.
+
+        Parameters
+        ----------
+        args : dict, optional
+            Arguments as passed to the call method of the indicator.
+            If not given, the default arguments will be used when formatting the attributes.
+
+        Returns
+        -------
+        dict
+            A dictionary representation of the indicator.
+
+        Notes
+        -----
+        This is meant to be used by a third-party library wanting to wrap this indicator into another interface.
+        """
+        out = super().json(args)
+        if self.version_deprecated:
+            out["version_deprecated"] = list(self.version_deprecated)
+        return out
 
 
 class _InputChecker(_DeprecationWarner):
@@ -1343,7 +1464,7 @@ class _InputChecker(_DeprecationWarner):
     def _preprocess_and_checks(self, das, params, meta):
         """Actions to be done after parsing the arguments and before computing."""
         das, params, meta = super()._preprocess_and_checks(das, params, meta)
-        # Pre-computation validation checks on DataArray arguments
+        # Pre-computation validation checks on xr.DataArray arguments
         self.datacheck(**das)
         self.cfcheck(**das)
 
@@ -1357,7 +1478,7 @@ class _InputChecker(_DeprecationWarner):
                     )
         return das, params, meta
 
-    def cfcheck(self, **das) -> None:
+    def cfcheck(self, **das: xr.DataArray) -> None:
         r"""
         Compare metadata attributes to CF-Convention standards.
 
@@ -1369,18 +1490,16 @@ class _InputChecker(_DeprecationWarner):
 
         Parameters
         ----------
-        **das : dict
-            A dictionary of DataArrays to check.
+        **das : xr.DataArray
+            A dictionary of xr.DataArrays to check.
         """
         for varname, vardata in das.items():
             try:
                 cfcheck_from_name(varname, vardata)
             except KeyError:
                 logging.info("Variable unknown. Ignoring cf check.")
-                # Silently ignore unknown variables.
-                pass
 
-    def datacheck(self, **das) -> None:
+    def datacheck(self, **das: xr.DataArray) -> None:
         r"""
         Verify that input data is valid.
 
@@ -1393,8 +1512,8 @@ class _InputChecker(_DeprecationWarner):
 
         Parameters
         ----------
-        **das : dict
-            A dictionary of DataArrays to check.
+        **das : xr.DataArray
+            A dictionary of xr.DataArrays to check.
 
         Raises
         ------
@@ -1416,7 +1535,7 @@ class _InputChecker(_DeprecationWarner):
 class _Convenience(_InputChecker):
     """
     Adds pre-processing to the constructor arguments so it can accept some v0 names
-    and CF attributes passed by name instead of within `attrs`.
+    and CF attributes passed by name instead of within `outputs`.
     """
 
     _cf_names: list[str] = [
@@ -1432,30 +1551,34 @@ class _Convenience(_InputChecker):
     """Attribute names that can be passed directly to the constructor."""
 
     def __new__(cls, **kwargs):
+        if not kwargs:
+            # fast-track for copying indicators without changes
+            return super().__new__(cls)
+
         if "cf_attrs" in kwargs:
             warnings.warn(
-                "Indicator argument `cf_attrs` has been renamed to `attrs` in xclim v1.", FutureWarning, stacklevel=2
+                "Indicator argument `cf_attrs` has been renamed to `outputs` in xclim v1.", FutureWarning, stacklevel=2
             )
-            kwargs["attrs"] = kwargs.pop("cf_attrs")
+            kwargs["outputs"] = kwargs.pop("cf_attrs")
 
-        attrs = kwargs.pop("attrs", None) or []
+        outputs = kwargs.pop("outputs", None) or []
         passed = {}
         for name in cls._cf_names:
             if vals := kwargs.pop(name, None):
                 passed[name] = vals
         if passed:
-            n = len(attrs)
+            n = len(outputs)
             if n == 0:
                 n = max(len(vals) if isinstance(vals, (list, tuple)) else 1 for vals in passed.values())
-                attrs = [{} for i in range(n)]
+                outputs = [{} for i in range(n)]
             for name, vals in passed.items():
                 if not isinstance(vals, (list, tuple)):
                     vals = [vals] * n
-                if len(vals) != len(attrs):
-                    raise ValueError(f"Attribute {name} has {len(vals)} elements but {len(attrs)} were expected.")
-                for atts, val in zip(attrs, vals, strict=True):
+                if len(vals) != len(outputs):
+                    raise ValueError(f"Attribute {name} has {len(vals)} elements but {len(outputs)} were expected.")
+                for atts, val in zip(outputs, vals, strict=True):
                     atts[name] = val
-        kwargs["attrs"] = attrs
+        kwargs["outputs"] = outputs
 
         module = kwargs.get("module", cls.__module__)
         # Infer realm for built-in xclim instances, handle module
@@ -1472,21 +1595,86 @@ class _Convenience(_InputChecker):
     def __getattr__(self, attr):
         """Return the attribute."""
         if attr in self._cf_names:
-            out = [attrs.get(attr, attrs.meta.get(attr, "")) for attrs in self.attrs]
+            out = [outmeta.attrs.get(attr, outmeta.meta.get(attr, "")) for outmeta in self.outputs]
             if len(out) == 1:
                 return out[0]
             return out
         raise AttributeError(attr)
 
+    @classmethod
+    def copy(cls, **kwargs) -> _Convenience:
+        """
+        Create a new indicator by copying and modifying this indicator, similar to subclassing.
+
+        This accepts the same arguments as the indicator constructor, but parameters and attributes
+        will default to this indicator's data.
+
+        This is the same as calling ``obj.__class__(**kwargs)``.
+
+        See Also
+        --------
+        Indicator.__init__
+        """
+        return cls(**kwargs)
+
+    @classmethod
+    def from_dict(cls, data: dict, identifier: str, module: str | None = None) -> _Convenience:
+        """
+        Deprecated method to create an indicator, please use :py:meth:`Indicator.copy` directly on
+        the base indicator instead.
+        """
+        warnings.warn(
+            "Method `from_dict` is deprecated, please use the Indicator's constructor or `copy` method instead. "
+            "See xclim's documentation for differences between v0 and v1. This function will soon be removed.",
+            FutureWarning,
+            stacklevel=2,
+        )
+        data = data.copy()
+        if "base" in data:
+            if isinstance(data["base"], str):
+                cls = registry.get(data["base"], base_registry.get(data["base"]))
+                if cls is None:
+                    raise ValueError(
+                        f"Requested base class {data['base']} is neither in the "
+                        "indicators registry nor in base classes registry."
+                    )
+                if isinstance(cls, Indicator):
+                    cls = cls.copy
+            else:
+                cls = data["base"]
+
+        compute = data.get("compute", None)
+        # data.compute refers to a function in xclim.compute.generic or xclim.compute (in this order of priority).
+        # It can also directly be a function (like if a module was passed to build_indicator_module_from_yaml)
+        if isinstance(compute, str):
+            from xclim import compute as _compute  # pylint: disable=import-outside-toplevel
+            from xclim.compute import generic as _generic  # pylint: disable=import-outside-toplevel
+
+            compute_func = getattr(_generic, compute, getattr(_compute, compute, None))
+            if compute_func is None:
+                raise ImportError(f"Compute function {compute} not found in xclim.compute or xclim.compute.generic.")
+            data["compute"] = compute_func
+
+        return cls(identifier=identifier, module=module, **data)
+
 
 class _Registrer(_Convenience):
     """Register the indicator in the xclim registry."""
 
+    def __new__(cls, **kwargs):
+        # if kwargs is empty, then this call is a pure copy, not a "new" indicator
+        if kwargs and kwargs.get("identifier") is None and kwargs.get("register", True) is True:
+            raise ValueError("Can't create a new indicator without an identifier if register is True.")
+        return super().__new__(cls, **kwargs)
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        if self.identifier in registry:
-            warnings.warn(f"Indicator {self.identifier} already exists and will be overwritten.", stacklevel=4)
-        registry[self.identifier] = self
+        if kwargs.get("register", True):
+            if self.identifier not in registry:
+                registry[self.identifier] = self
+            elif registry[self.identifier].__class__ is not self.__class__:
+                warnings.warn(f"Indicator {self.identifier} already exists and will be overwritten.", stacklevel=4)
+                registry[self.identifier] = self
 
 
 class Indicator(_Registrer):  # numpydoc ignore=PR01
@@ -1500,8 +1688,10 @@ class Indicator(_Registrer):  # numpydoc ignore=PR01
     Instantiating a new indicator returns an instance but also registers is
     in :py:data:`xclim.core.indicator.registry`.
 
-    Attributes in `Indicator.attrs` will be formatted and added to the output variable(s).
-    This attribute is a list of :py:class:`Output` dict-like objects.
+    Metadata and attributes in `Indicator.outputs` will be formatted and added to the output variable(s).
+    This attribute is a list of :py:class:`Output` objects. An history attribute is also created an added
+    to the output, merging with a parent's dataset history if possible. Finally a ``xclim_description`` attribute
+    is added to each output variable, summarizing the xclim call done.
 
     A lot of the Indicator's metadata is parsed from the underlying `compute` function's
     docstring and signature. Input variables and parameters are listed in
@@ -1510,39 +1700,44 @@ class Indicator(_Registrer):  # numpydoc ignore=PR01
 
     Compared to their base `compute` function, indicators add the possibility of using a dataset
     or a :py:class:`xarray.DataTree` as input, with the added argument `ds` in the call signature.
-    All arguments that were indicated by the compute function to be variables (DataArrays) through
+    All arguments that were indicated by the compute function to be variables (xr.DataArrays) through
     annotations will be promoted to also accept strings that correspond to variable names
-    in the `ds` dataset (or on each DataTree nodes).
+    in the `ds` xr.Dataset (or on each DataTree nodes). Also, indicators return xr.Datasets by default,
+    while compute functions return one or multiple xr.DataArrays.
     """
 
     def __init__(
         self,
-        identifier: str,
-        compute: Callable = None,
-        title: str = None,
-        abstract: str = None,
-        realm: str = None,
-        keywords: list[str] = None,
-        references: str = None,
-        notes: str = None,
-        input: dict = None,
-        parameters: dict = None,
-        attrs: dict = None,
+        identifier: str | None = None,
+        compute: Callable | None = None,
+        title: str | None = None,
+        abstract: str | None = None,
+        realm: Literal["atmos", "convert", "seaIce", "land", "ocean"] | None = None,
+        keywords: list[str] | None = None,
+        references: str | None = None,
+        notes: str | None = None,
+        input: dict | None = None,
+        parameters: dict | None = None,
+        outputs: list[dict] | list[Output] | None = None,
         context: str = "none",
-        src_freq: str | list[str] = None,
-        **attrs_kwargs,
+        src_freq: Freq | list[Freq] | None = None,
+        register: bool = True,
+        **outputs_kwargs,
     ):
         """
         Create a new indicator.
 
         Parameters
         ----------
-        identifier : str
+        identifier : str, optional
             Unique ID for this indicator. Single-output indicator will use this as their output variable
-            name if no `var_name`is passed to the first element of `attrs`.
-            All indicators are registered to :py:data:`xclim.core.indicator.registry`, which is case-insensitive.
-        compute : func
-            The function computing the indicators. It should return one or more DataArray.
+            name if no `var_name` is passed to the first element of `attrs`.
+            Unless ``register`` is False, indicators are registered to :py:data:`xclim.core.indicator.registry`,
+            using this ID. The registry is case-insensitive.
+            When defining indicators in a python module, it can be helpful to use the same name in the code as the
+            identifier, to avoid confusion between the two, especially for collections and translations.
+        compute : Callable, optional
+            The function computing the indicators. It should return one or more xr.DataArray.
             Metadata will first be parsed from it as much as possible.
         title : str, optional
             A succinct description of what is in the computed outputs.
@@ -1550,7 +1745,7 @@ class Indicator(_Registrer):  # numpydoc ignore=PR01
         abstract : str, optional
             A long description of what is in the computed outputs.
             Parsed from `compute` docstring if None (second paragraph).
-        realm : {'atmos', 'convert', 'seaIce', 'land', 'ocean'}, optional
+        realm : {"atmos", "convert", "seaIce", "land", "ocean"}, optional
             General domain of validity of the indicator.
         keywords : list of strings, optional
             Keywords.
@@ -1568,18 +1763,23 @@ class Indicator(_Registrer):  # numpydoc ignore=PR01
             Overrides for the parameters. Either value to "inject", removing that parameter from the call signature,
             or dictionaries of properties to override the ones parsed from the docstring.
             See :py:class:`~xclim.core.indicator.Parameter` for valid properties. Additionally,
-            `name` can be passed to change the name of the argument in the call signature.
-        attrs : list of dict
-            Attributes to be formatted and added to the computation's output.
-            Any attribute are accepted, but `var_name` is required for multi-output indicators.
+            "name" can be passed to change the name of the argument in the call signature.
+        outputs : list of dict or list of Output
+            Metadata for the computation's output : name, units and attributes.
+            Any attribute are accepted, but giving a `var_name` is required for multi-output indicators.
             The list must be the same length as the number of outputs of the compute function.
         context : str
             A `pint` unit context enabled during the computation of this indicator.
-            For example use 'hydro' to allow conversion from 'kg m-2 s-1' to 'mm/day' for all inputs an outputs.
-        src_freq : str or sequence of str, optional
+            For example use "hydro" to allow conversion from "kg m-2 s-1" to "mm/day" for all inputs an outputs.
+            Default: "none".
+        src_freq : Freq or Sequence of Freq, optional
             The expected frequency of the input data. Can be a list for multiple frequencies, or None if irrelevant.
-        **attrs_kwargs
-            For convenience, output attributes can also be passed by name to the constructor.
+        register : bool
+            If True (default), the indicator is registered into the :py:data:`registry` dictionary of indicators
+            using its identifier as key.
+            Default: True.
+        **outputs_kwargs
+            For convenience, output attributes and metadata can also be passed by name to the constructor.
         """  # numpydoc ignore=PR01,PR02
         super().__init__(
             identifier=identifier,
@@ -1592,10 +1792,51 @@ class Indicator(_Registrer):  # numpydoc ignore=PR01
             notes=notes,
             input=input or {},
             parameters=parameters or {},
-            attrs=attrs or {},
+            outputs=outputs or {},
             context=context,
             src_freq=src_freq,
-            **attrs_kwargs,
+            register=register,
+            **outputs_kwargs,
+        )
+
+    @classmethod
+    def copy(
+        cls,
+        identifier: str | None = None,
+        register: bool = True,
+        **kwargs: Any,
+    ) -> Indicator:
+        """
+        Create a new indicator by copying and modifying this indicator, similar to subclassing.
+
+        This accepts the same arguments as the indicator constructor, but parameters and attributes
+        will default to this indicator's data.
+
+        Parameters
+        ----------
+        identifier : str, optional
+            Unique ID for this indicator. Identifier are never inherited from their parent.
+            This must be set if `register` is True.
+        register : bool
+            Whether to register this new indicator in the :py:data:`registry`.
+            Must be set to False is `identifier` is not given.
+            Default: True.
+        **kwargs : Any
+            All other arguments that :py:meth:`Indicator.__init__` accepts.
+
+        Returns
+        -------
+        Indicator
+            A new indicator instance derived from this one.
+
+        See Also
+        --------
+        Indicator.__init__ : Indicator constructor.
+        """
+        return cls(
+            identifier=identifier,
+            register=register,
+            **kwargs,
         )
 
 
@@ -1614,7 +1855,7 @@ class CheckMissingIndicator(Indicator):  # numpydoc ignore=PR01,PR02 # pylint: d
     The name of the missing value method. See `xclim.core.missing.MissingBase` to create new custom methods.
     If None, this will be determined by the global configuration (see `xclim.set_options`).
     """
-    missing_options: dict = None
+    missing_options: dict | None = None
     """
     Arguments to pass to the `missing` function.
     If None, this will be determined by the global configuration.
@@ -1627,24 +1868,24 @@ class CheckMissingIndicator(Indicator):  # numpydoc ignore=PR01,PR02 # pylint: d
 
     def _extra_doc(self):
         extra = super()._extra_doc()
-        extra.append(f'This indicator will check for missing values according to the method "{self.missing}".')
+        extra.append(f"This indicator will check for missing values according to the method '{self.missing}'.")
         return extra
 
-    def _history_string(self, das, params, meta):
+    def _gen_xclim_description(self, das, params, meta):
         if self.missing == "from_context":
-            missing = OPTIONS[CHECK_MISSING]
+            missing = get_options()[CHECK_MISSING]
         else:
             missing = self.missing
         opt_str = f" with options check_missing={missing}"
 
         if missing != "skip":
-            mopts = self.missing_options or OPTIONS[MISSING_OPTIONS].get(missing).copy()
+            mopts = self.missing_options or get_options()[MISSING_OPTIONS].get(missing).copy()
             if mopts.get("subfreq", "absent") is None:
                 mopts.pop("subfreq")  # impertinent default
             if mopts:
                 opt_str += f", missing_options={mopts}"
 
-        return super()._history_string(das, params, meta) + opt_str
+        return super()._gen_xclim_description(das, params, meta) + opt_str
 
     def _get_missing_freq(self, params):
         """Return the resampling frequency to be used in the missing values check."""
@@ -1655,11 +1896,11 @@ class CheckMissingIndicator(Indicator):  # numpydoc ignore=PR01,PR02 # pylint: d
         outs, meta = super()._postprocess(outs, das, params, meta)
 
         freq = self._get_missing_freq(params)
-        method = self.missing if self.missing != "from_context" else OPTIONS[CHECK_MISSING]
+        method = self.missing if self.missing != "from_context" else get_options()[CHECK_MISSING]
         if method != "skip" and freq is not False:
             # Mask results that do not meet criteria defined by the `missing` method.
             # This means all outputs must have the same dimensions as the broadcasted inputs (excluding time)
-            options = self.missing_options or OPTIONS[MISSING_OPTIONS].get(method, {})
+            options = self.missing_options or get_options()[MISSING_OPTIONS][method]
             misser = MISSING_METHODS[method](**options)
 
             # We flag periods according to the missing method. skip variables without a time coordinate.
@@ -1670,7 +1911,7 @@ class CheckMissingIndicator(Indicator):  # numpydoc ignore=PR01,PR02 # pylint: d
             # Reduce by or and broadcast to ensure the same length in time
             # When indexing is used and there are no valid points in the last period, mask will not include it
             mask = reduce(np.logical_or, miss)
-            if isinstance(mask, DataArray):  # mask might be a bool in some cases
+            if isinstance(mask, xr.DataArray):  # mask might be a bool in some cases
                 if "time" in mask.dims and mask.time.size < outs[0].time.size:
                     mask = mask.reindex(time=outs[0].time, fill_value=True)
                 # Remove any aux coord to avoid any unwanted dask computation in the alignment within "where"
@@ -1696,7 +1937,7 @@ class ResamplingIndicator(CheckMissingIndicator):  # numpydoc ignore=PR02 # pyli
     and the check of allowed periods.
     """
 
-    allowed_periods: list[str] = None
+    allowed_periods: list[str] | None = None
     """
     A list of allowed periods, i.e. base parts of the `freq` parameter.
     For example, indicators meant to be computed annually only will have `allowed_periods=["Y"]`.
@@ -1788,9 +2029,9 @@ class StandardizedIndexes(ResamplingIndicator):
 
 
 base_registry["Indicator"] = Indicator
-base_registry["ReducingIndicator"] = ReducingIndicator
-base_registry["IndexingIndicator"] = IndexingIndicator
-base_registry["ResamplingIndicator"] = ResamplingIndicator
-base_registry["ResamplingIndicatorWithIndexing"] = ResamplingIndicatorWithIndexing
-base_registry["Hourly"] = Hourly
-base_registry["Daily"] = Daily
+base_registry["ReducingIndicator"] = ReducingIndicator  # type: ignore[assignment]
+base_registry["IndexingIndicator"] = IndexingIndicator  # type: ignore[assignment]
+base_registry["ResamplingIndicator"] = ResamplingIndicator  # type: ignore[assignment]
+base_registry["ResamplingIndicatorWithIndexing"] = ResamplingIndicatorWithIndexing  # type: ignore[assignment]
+base_registry["Hourly"] = Hourly  # type: ignore[assignment]
+base_registry["Daily"] = Daily  # type: ignore[assignment]

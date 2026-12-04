@@ -106,10 +106,7 @@ def _process_indicator(indicator, ctx, **params):
     except MissingVariableError as err:
         raise click.BadArgumentUsage(err.args[0]) from err
 
-    if isinstance(out, tuple):
-        dsout = dsout.assign(**{var.name: var for var in out})
-    else:
-        dsout = dsout.assign({out.name: out})
+    dsout = xr.merge([out, dsout], combine_attrs="override")
     ctx.obj["ds_out"] = dsout
 
 
@@ -204,9 +201,10 @@ def prefetch_testing_data(ctx, repo, branch, cache_dir):  # numpydoc ignore=PR01
 @click.command(short_help="Print history for publishing purposes.")
 @click.option("-m", "--md", is_flag=True, help="Prints the history in Markdown format.")
 @click.option("-r", "--rst", is_flag=True, help="Prints the history in ReStructuredText format.")
+@click.option("-l", "--last-release", is_flag=True, help="Return the truncated content of the last release.")
 @click.option("-c", "--changes", help="Pass a custom changelog file to be used instead.")
 @click.pass_context
-def release_notes(ctx, md, rst, changes):  # numpydoc ignore=PR01
+def release_notes(ctx, md, rst, last_release, changes):  # numpydoc ignore=PR01
     """Generate the release notes history for publishing purposes."""
     if md and rst:
         raise click.BadArgumentUsage("Cannot return both Markdown and ReStructuredText in same release_notes call.")
@@ -218,9 +216,9 @@ def release_notes(ctx, md, rst, changes):  # numpydoc ignore=PR01
         raise click.BadArgumentUsage("Must specify Markdown (-m) or ReStructuredText (-r).")
 
     if changes:
-        click.echo(f"{publish_release_notes(style, changes=changes)}")
+        click.echo(f"{publish_release_notes(style, changes=changes, last_release=last_release)}")
     else:
-        click.echo(f"{publish_release_notes(style)}")
+        click.echo(f"{publish_release_notes(style, last_release=last_release)}")
     ctx.exit()
 
 
@@ -313,9 +311,9 @@ def indicators(info):  # numpydoc ignore=PR01
     rows = []
     for name, ind in indicator.registry.items():
         left = click.style(name.lower(), fg="yellow")
-        right = ", ".join([var.get("long_name", var.var_name) for var in ind.attrs])
-        if ind.attrs[0].var_name.lower() != name:
-            right += " (" + ", ".join([var.var_name for var in ind.attrs]) + ")"
+        right = ", ".join([outmeta.attrs.get("long_name", outmeta.var_name) for outmeta in ind.outputs])
+        if ind.outputs[0].var_name.lower() != name:
+            right += " (" + ", ".join([outmeta.var_name for outmeta in ind.outputs]) + ")"
         if info:
             right += "\n" + ind.abstract
         rows.append((left, right))

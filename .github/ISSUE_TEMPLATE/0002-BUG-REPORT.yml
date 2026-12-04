@@ -1,5 +1,5 @@
 name: Bug report
-description: Help us improve Xclim
+description: Help us improve `xclim`
 labels: [ "bug" ]
 
 body:
@@ -13,11 +13,11 @@ body:
       label: Setup Information
       description: |
         What software versions are you running? Example:
-        - Xclim version: 0.55.0-gamma
+        - xclim version: 0.55.0-gamma
         - Python version: 4.2
         - Operating System: Nutmeg Linux 12.34 | macOS 11.0 "Redmond"
       value: |
-        - Xclim version:
+        - xclim version:
         - Python version:
         - Operating System:
   - type: textarea
@@ -42,6 +42,13 @@ body:
       description: Do you intend to submit a fix for this bug? (The xclim developers will help with code compliance)
       options:
         - label: I would be willing/able to open a Pull Request to address this bug.
+  - type: checkboxes
+    id: ai-disclosure
+    attributes:
+      label: AI Disclosure
+      description: Have you used an AI model or agent to either discover this bug or generate the content of this report?
+      options:
+        - label: I have used AI in the process of preparing/drafting this bug report.
   - type: checkboxes
     id: terms
     attributes:

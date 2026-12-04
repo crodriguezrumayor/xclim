@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from xarray import DataArray
 
 from xclim import compute
@@ -34,6 +36,7 @@ __all__ = [
     "daily_temperature_range_variability",
     "day_to_day_temperature_variability",
     "degree_days_exceedance_date",
+    "effective_growing_degree_days",
     "extreme_temperature_range",
     "fire_season",
     "first_day_tg_above",
@@ -414,7 +417,7 @@ heat_wave_index = Temp(
         "window": {"default": 5},
         "thresh": {"default": "25 degC"},
     },
-    _version_deprecated=("1.0", "hot_spell_total_length"),
+    version_deprecated=("1.0", "hot_spell_total_length"),
 )
 
 heat_spell_frequency = Temp(
@@ -818,7 +821,7 @@ cold_spell_days = Temp(
         "min_gap": 1,
         "freq": {"default": "YS-JUL"},
     },
-    _version_deprecated=("1.0", "cold_spell_total_length"),
+    version_deprecated=("1.0", "cold_spell_total_length"),
 )
 
 cold_spell_frequency = Temp(
@@ -1025,6 +1028,7 @@ cooling_degree_days_approximation = TempWithIndexing(
     "be air conditioned. This method integrates mean, minimum, and maximum temperatures, accounting for asymmetry "
     "in the distributions of temperatures throughout the diurnal cycle.",
     cell_methods="time: sum over days",
+    var_name="cooling_degree_days",
     compute=compute.degree_days_above_approximation,
     parameters={"thresh": {"default": "18.0 degC"}, "freq": {"default": "YS"}},
 )
@@ -1068,6 +1072,7 @@ heating_degree_days_approximation = TempWithIndexing(
     "must be heated. This method integrates mean, minimum, and maximum temperatures, accounting for asymmetry "
     "in the distributions of temperatures throughout the diurnal cycle.",
     cell_methods="time: sum over days",
+    var_name="heating_degree_days",
     compute=compute.degree_days_below_approximation,
     parameters={"thresh": {"default": "17.0 degC"}, "freq": {"default": "YS"}},
 )
@@ -1460,8 +1465,7 @@ frost_free_spell_max_length = Temp(
 
 maximum_consecutive_frost_free_days = Temp(
     title="Maximum consecutive frost free days",
-    # FIXME: shouldn't this be `maximum_`? Breaking changes needed.
-    identifier="consecutive_frost_free_days",
+    identifier="maximum_consecutive_frost_free_days",
     units="days",
     standard_name="spell_length_of_days_with_air_temperature_above_threshold",
     long_name="Maximum number of consecutive days with minimum temperature {condition} {thresh}",
@@ -1710,7 +1714,7 @@ maximum_consecutive_warm_days = Temp(
     cell_methods="time: maximum over days",
     compute=compute.hot_spell_max_length,
     parameters={"thresh": {"default": "25 °C"}, "window": 1},
-    _version_deprecated=("1.0", "hot_spell_max_length"),
+    version_deprecated=("1.0", "hot_spell_max_length"),
 )
 
 
@@ -1719,15 +1723,32 @@ class FireSeasonBase(Indicator):
 
     keywords = ["fire"]
 
-    def cfcheck(self, tas: DataArray, snd: DataArray = None):
+    def cfcheck(self, **das: Any) -> None:
         r"""
+        Compare metadata attributes to CF-Convention standards.
+
+        Default cfchecks use the specifications in `xclim.core.VARIABLES`,
+        assuming the indicator's inputs are using the CMIP6/xclim variable names correctly.
+        Variables absent from these default specs are silently ignored.
+
+        When subclassing this method, use functions decorated using `xclim.core.options.cfcheck`.
+
+        Parameters
+        ----------
+        **das : dict
+            A dictionary of DataArrays to check.
+        """
+        self._cfcheck_impl(**das)
+
+    def _cfcheck_impl(self, tas: DataArray | None = None, snd: DataArray | None = None) -> None:
+        """
         Verify the CF-compliance of the input data.
 
         Parameters
         ----------
-        tas : xarray.DataArray
+        tas : xr.DataArray
             Near-surface air temperature.
-        snd : xarray.DataArray, optional
+        snd : xr.DataArray, optional
             Snow depth.
         """
         cfchecks.check_valid(tas, "standard_name", "air_temperature")

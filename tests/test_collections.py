@@ -13,6 +13,7 @@ from yaml import safe_load
 from xclim import indicators
 from xclim.core import VARIABLES, InputKind
 from xclim.core.collection import IndicatorCollection
+from xclim.core.indicator import registry
 from xclim.core.locales import read_locale_file
 from xclim.core.options import set_options
 from xclim.core.utils import load_module, make_clix_meta_yaml
@@ -61,7 +62,7 @@ def test_collections(virtual_indicator, atmosds):
 
 @pytest.mark.requires_docs
 def test_custom_indices(open_dataset):
-    # Use the example data used in the Extending Xclim notebook for testing.
+    # Use the example data used in the Extending xclim notebook for testing.
     example_path = Path(__file__).parent.parent / "docs" / "notebooks" / "example"
 
     pr = open_dataset("ERA5/daily_surface_cancities_1990-1993.nc").pr
@@ -75,6 +76,10 @@ def test_custom_indices(open_dataset):
     # Did this register the new variable?
     assert "prveg" in VARIABLES
 
+    # Bases ?
+    assert "RXXp" in ex1.bases
+    assert "ex1.RXXp" in ex1.R99p.get_parent_ids()
+
     # From mapping
     extreme_inds = {"extreme_precip_accumulation_and_days": example.extreme_precip_accumulation_and_days}
     ex2 = IndicatorCollection.from_yaml(example_path / "example.yml", name="ex2", computes=extreme_inds)
@@ -84,7 +89,7 @@ def test_custom_indices(open_dataset):
     out1 = ex1.R95p(pr=pr)  # noqa
     out2 = ex2.R95p(pr=pr)  # noqa
 
-    xr.testing.assert_equal(out1[0], out2[0])
+    xr.testing.assert_equal(out1.R95p[0], out2.R95p[0])
 
     # Check that missing was not modified even with injecting `freq`.
     assert ex1.RX5day_canopy.missing == indicators.atmos.max_n_day_precipitation_amount.missing
@@ -92,7 +97,10 @@ def test_custom_indices(open_dataset):
     # Error when missing
     with pytest.raises(ValueError, match="extreme_precip_accumulation_and_days"):
         IndicatorCollection.from_yaml(example_path / "example.yml", name="ex3")
-    IndicatorCollection.from_yaml(example_path / "example.yml", name="ex4", mode="ignore")
+    IndicatorCollection.from_yaml(example_path / "example.yml", name="ex4", mode="ignore", register=True)
+
+    assert "ex2.R95p" not in registry
+    assert "ex4.R95p" not in registry
 
     # Check that indexer was added and injected correctly
     assert "indexer" not in ex1.RX1day_summer.parameters
@@ -101,7 +109,7 @@ def test_custom_indices(open_dataset):
 
 @pytest.mark.requires_docs
 def test_indicator_module_translations():
-    # Use the example data used in the Extending Xclim notebook for testing.
+    # Use the example data used in the Extending xclim notebook for testing.
     example_path = Path(__file__).parent.parent / "docs" / "notebooks" / "example"
 
     ex = IndicatorCollection.from_yaml(example_path / "example", name="ex_trans")
@@ -118,12 +126,12 @@ def test_indicator_module_input_mapping(atmosds):
     prveg = atmosds.pr.rename("prveg").assign_attrs(standard_name="precipitation_flux_onto_canopy")
     with set_options(as_dataset=True):
         out = ex.RX5day_canopy(prveg=prveg)
-    assert "RX5day_canopy(prveg=prveg)" in out.attrs["history"]
+    assert "RX5day_canopy(prveg=<prveg array>)" in out.attrs["history"]
 
 
 @pytest.mark.requires_docs
 def test_edge_cases():
-    # Use the example data used in the Extending Xclim notebook for testing.
+    # Use the example data used in the Extending xclim notebook for testing.
     example_path = Path(__file__).parent.parent / "docs" / "notebooks" / "example"
 
     # All from paths but one

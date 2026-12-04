@@ -156,6 +156,12 @@ def test_genextreme_fit(genextreme):
     np.testing.assert_allclose(p, (0.20949, 297.954091, 75.7911863), 1e-5)
 
 
+def test_parameter_names_multi_shapes(genextreme):
+    """Check the parameters with multi-shape distribution are correctly split."""
+    p = stats.fit(genextreme, "gengamma")
+    assert all(p.dparams.values == ["a", "c", "loc", "scale"])
+
+
 def test_mse_fit(genextreme):
     """Check MSE fit with a series that leads to poor values without good initial conditions."""
     # Use fixed-seed rng to remove randomness of differential_evolution
@@ -304,8 +310,8 @@ class TestPWMFit:
 
 @pytest.mark.parametrize("use_dask", [True, False])
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")
-def test_frequency_analysis(ndq_series, use_dask):
-    q = ndq_series.copy()
+def test_frequency_analysis(ndrivo_series, use_dask):
+    q = ndrivo_series.copy()
     q[:, 0, 0] = np.nan
     if use_dask:
         q = q.chunk()
@@ -325,9 +331,9 @@ def test_frequency_analysis(ndq_series, use_dask):
 
 @pytest.mark.parametrize("use_dask", [True, False])
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")
-def test_frequency_analysis_lmoments(ndq_series, use_dask):
+def test_frequency_analysis_lmoments(ndrivo_series, use_dask):
     lmom = pytest.importorskip("lmoments3.distr")
-    q = ndq_series.copy()
+    q = ndrivo_series.copy()
     q[:, 0, 0] = np.nan
     if use_dask:
         q = q.chunk()

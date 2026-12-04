@@ -104,6 +104,9 @@
       "orcid": "0000-0001-6618-7443"
     },
     {
+      "name": "Lu, Charles"
+    },
+    {
       "name": "Quinn, Jamie",
       "affiliation": "University College London, London, United Kingdom"
     },
@@ -129,7 +132,7 @@
     },
     {
       "name": "Whelan, Chistopher",
-      "affiliation": "Independent Researcher, United States"
+      "affiliation": "Independent Researcher, United States of America"
     },
     {
       "name": "Braun, Marco",
@@ -183,6 +186,11 @@
       "name": "Vandelanotte, Kobe",
       "affiliation": "Royal Meteorological Institute of Belgium (RMI), Brussels, Belgium",
       "orcid": "0009-0001-1252-7315"
+    },
+    {
+      "name": "Morrissey, Mark L.",
+      "affiliation": "School of Meteorology, University of Oklahoma, Norman, Oklahoma, United States of America",
+      "orcid": "0009-0009-7400-2475"
     }
   ],
   "keywords": [

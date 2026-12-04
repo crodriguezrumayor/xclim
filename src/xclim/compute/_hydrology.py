@@ -6,9 +6,8 @@ import importlib.util as _util
 from typing import Literal
 
 import numpy as np
-import xarray
+import xarray as xr
 from scipy.stats import rv_continuous
-from xarray import DataArray
 
 from xclim.compute import generic
 from xclim.compute.helpers import resample_map
@@ -46,8 +45,8 @@ __all__ = [
 ]
 
 
-@declare_units(q="[discharge]")
-def base_flow_index(q: xarray.DataArray, freq: Freq = "YS") -> xarray.DataArray:
+@declare_units(rivo="[discharge]")
+def base_flow_index(rivo: xr.DataArray, freq: Freq = "YS") -> xr.DataArray:
     r"""
     Base flow index.
 
@@ -55,14 +54,14 @@ def base_flow_index(q: xarray.DataArray, freq: Freq = "YS") -> xarray.DataArray:
 
     Parameters
     ----------
-    q : xarray.DataArray
+    rivo : xr.DataArray
         Rate of river discharge.
-    freq : str
-        Resampling frequency.
+    freq : Freq
+        Resampling frequency. Default: "YS".
 
     Returns
     -------
-    xarray.DataArray, [dimensionless]
+    xr.DataArray, [dimensionless]
         Base flow index.
 
     Notes
@@ -80,9 +79,8 @@ def base_flow_index(q: xarray.DataArray, freq: Freq = "YS") -> xarray.DataArray:
 
        \mathrm{CMA}_7(q_i) = \frac{\sum_{j=i-3}^{i+3} q_j}{7}
     """
-    # TODO: Could be refactored with generic.select_rolling_resample_op, but `skipa=False` cannot be passed right now.
-    m7 = q.rolling(time=7, center=True).mean(skipna=False).resample(time=freq)
-    mq = q.resample(time=freq)
+    m7 = rivo.rolling(time=7, center=True).mean(skipna=False).resample(time=freq)
+    mq = rivo.resample(time=freq)
 
     m7m = m7.min(dim="time")
     out = m7m / mq.mean(dim="time")
@@ -90,8 +88,8 @@ def base_flow_index(q: xarray.DataArray, freq: Freq = "YS") -> xarray.DataArray:
     return out
 
 
-@declare_units(q="[discharge]")
-def rb_flashiness_index(q: xarray.DataArray, freq: Freq = "YS") -> xarray.DataArray:
+@declare_units(rivo="[discharge]")
+def rb_flashiness_index(rivo: xr.DataArray, freq: Freq = "YS") -> xr.DataArray:
     r"""
     Richards-Baker flashiness index.
 
@@ -100,14 +98,14 @@ def rb_flashiness_index(q: xarray.DataArray, freq: Freq = "YS") -> xarray.DataAr
 
     Parameters
     ----------
-    q : xarray.DataArray
+    rivo : xr.DataArray
         Rate of river discharge.
-    freq : str
-        Resampling frequency.
+    freq : Freq
+        Resampling frequency. Default: "YS".
 
     Returns
     -------
-    xarray.DataArray, [dimensionless]
+    xr.DataArray, [dimensionless]
         R-B Index.
 
     Notes
@@ -122,19 +120,19 @@ def rb_flashiness_index(q: xarray.DataArray, freq: Freq = "YS") -> xarray.DataAr
     ----------
     :cite:cts:`baker_new_2004`
     """
-    d = np.abs(q.diff(dim="time")).resample(time=freq)
-    mq = q.resample(time=freq)
+    d = np.abs(rivo.diff(dim="time")).resample(time=freq)  # type: ignore[attr-defined]
+    mq = rivo.resample(time=freq)
     out = d.sum(dim="time") / mq.sum(dim="time")
     out.attrs["units"] = ""
     return out
 
 
 @declare_units(
-    q="[discharge]",
+    rivo="[discharge]",
     params="[]",
 )
 def standardized_streamflow_index(
-    q: xarray.DataArray,
+    rivo: xr.DataArray,
     freq: Freq | None = "MS",
     window: int = 1,
     dist: Literal["genextreme", "fisk"] | rv_continuous = "genextreme",
@@ -142,28 +140,31 @@ def standardized_streamflow_index(
     fitkwargs: dict | None = None,
     cal_start: DateStr | None = None,
     cal_end: DateStr | None = None,
-    params: Quantified | None = None,
+    params: xr.DataArray | None = None,
     **indexer,
-) -> xarray.DataArray:
+) -> xr.DataArray:
     r"""
     Standardized Streamflow Index (SSI).
 
     Parameters
     ----------
-    q : xarray.DataArray
+    rivo : xr.DataArray
         Rate of river discharge.
-    freq : str, optional
-        Resampling frequency. A monthly or daily frequency is expected. Option `None` assumes
+    freq : Freq, optional
+        Resampling frequency. A monthly, weekly, or daily frequency is expected. Option `None` assumes
         that the desired resampling has already been applied input dataset and will skip the resampling step.
+        Default: "MS".
     window : int
         Averaging window length relative to the resampling frequency. For example, if `freq="MS"`,
         i.e. a monthly resampling, the window is an integer number of months.
-    dist : {"genextreme", "fisk"} or `rv_continuous` function
-        Name of the univariate distribution, or a callable `rv_continuous` (see :py:mod:`scipy.stats`).
+        Default: 1.
+    dist : {"genextreme", "fisk"} or scipy.stats.rv_continuous
+        Name of the univariate distribution, or a callable scypi.stats.rv_continuous (see :py:mod:`scipy.stats`).
     method : {"APP", "ML", "PWM"}
-        Name of the fitting method, such as `ML` (maximum likelihood), `APP` (approximate). The approximate method
+        Name of the fitting method, such as "ML" (maximum likelihood), "APP" (approximate). The approximate method
         uses a deterministic function that does not involve any optimization.
-        `PWM` should be used with a `lmoments3` distribution.
+        "PWM" should be used with a `lmoments3` distribution.
+        Default: "ML".
     fitkwargs : dict, optional
         Kwargs passed to ``xclim.compute.stats.fit`` used to impose values of certain parameters (`floc`, `fscale`).
     cal_start : DateStr, optional
@@ -172,7 +173,7 @@ def standardized_streamflow_index(
     cal_end : DateStr, optional
         End date of the calibration period. A `DateStr` is expected, that is a `str` in format `"YYYY-MM-DD"`.
         Default option `None` means that the calibration period finishes at the end of the input dataset.
-    params : xarray.DataArray, optional
+    params : xr.DataArray, optional
         Fit parameters.
         The `params` can be computed using ``xclim.compute.stats.standardized_index_fit_params`` in advance.
         The output can be given here as input, and it overrides other options.
@@ -182,7 +183,7 @@ def standardized_streamflow_index(
 
     Returns
     -------
-    xarray.DataArray, [unitless]
+    xr.DataArray, [unitless]
         Standardized Streamflow Index.
 
     See Also
@@ -210,10 +211,10 @@ def standardized_streamflow_index(
     >>> from datetime import datetime
     >>> from xclim.compute import standardized_streamflow_index
     >>> ds = xr.open_dataset(path_to_q_file)
-    >>> q = ds.q_sim
+    >>> rivo = ds.q_sim
     >>> cal_start, cal_end = "2006-05-01", "2008-06-01"
     >>> ssi_3 = standardized_streamflow_index(
-    ...     q,
+    ...     rivo,
     ...     freq="MS",
     ...     window=3,
     ...     dist="genextreme",
@@ -224,13 +225,13 @@ def standardized_streamflow_index(
     >>> # Fitting parameters can also be obtained first, then reused as input.
     >>> from xclim.compute.stats import standardized_index_fit_params
     >>> params = standardized_index_fit_params(
-    ...     q.sel(time=slice(cal_start, cal_end)),
+    ...     rivo.sel(time=slice(cal_start, cal_end)),
     ...     freq="MS",
     ...     window=3,
     ...     dist="genextreme",
     ...     method="ML",
     ... )  # First getting params
-    >>> ssi_3 = standardized_streamflow_index(q, params=params)
+    >>> ssi_3 = standardized_streamflow_index(rivo, params=params)
     """
     fitkwargs = fitkwargs or {}
     dist_methods = {
@@ -246,11 +247,11 @@ def standardized_streamflow_index(
 
     zero_inflated = False
     ssi = standardized_index(
-        q,
+        rivo,
         freq=freq,
         window=window,
         dist=dist,
-        method=method,
+        method=method,  # type: ignore[arg-type]
         zero_inflated=zero_inflated,
         fitkwargs=fitkwargs,
         cal_start=cal_start,
@@ -264,7 +265,7 @@ def standardized_streamflow_index(
 
 @deprecated("1.0", "land.snd_max")
 @declare_units(snd="[length]")
-def snd_max(snd: xarray.DataArray, freq: Freq = "YS-JUL") -> xarray.DataArray:
+def snd_max(snd: xr.DataArray, freq: Freq = "YS-JUL") -> xr.DataArray:
     """
     Maximum snow depth.
 
@@ -272,21 +273,21 @@ def snd_max(snd: xarray.DataArray, freq: Freq = "YS-JUL") -> xarray.DataArray:
 
     Parameters
     ----------
-    snd : xarray.DataArray
+    snd : xr.DataArray
         Snow depth (mass per area).
-    freq : str
-        Resampling frequency.
+    freq : Freq
+        Resampling frequency. Default: "YS-JUL".
 
     Returns
     -------
-    xarray.DataArray
+    xr.DataArray
         The maximum snow depth over a given number of days for each period. [length].
     """
     return generic.statistics(snd, statistic="max", freq=freq)
 
 
 @declare_units(snd="[length]")
-def snd_max_doy(snd: xarray.DataArray, freq: Freq = "YS-JUL") -> xarray.DataArray:
+def snd_max_doy(snd: xr.DataArray, freq: Freq = "YS-JUL") -> xr.DataArray:
     """
     Day of year of maximum snow depth.
 
@@ -294,14 +295,14 @@ def snd_max_doy(snd: xarray.DataArray, freq: Freq = "YS-JUL") -> xarray.DataArra
 
     Parameters
     ----------
-    snd : xarray.DataArray
+    snd : xr.DataArray
         Surface snow depth.
-    freq : str
-         Resampling frequency.
+    freq : Freq
+         Resampling frequency. Default: "YS-JUL".
 
     Returns
     -------
-    xarray.DataArray
+    xr.DataArray
         The day of year at which snow depth reaches its maximum value.
     """
     # Identify periods where there is at least one non-null value for snow depth
@@ -317,7 +318,7 @@ def snd_max_doy(snd: xarray.DataArray, freq: Freq = "YS-JUL") -> xarray.DataArra
 
 @deprecated("1.0", "land.snw_max")
 @declare_units(snw="[snowamount]")
-def snw_max(snw: xarray.DataArray, freq: Freq = "YS-JUL") -> xarray.DataArray:
+def snw_max(snw: xr.DataArray, freq: Freq = "YS-JUL") -> xr.DataArray:
     """
     Maximum snow amount.
 
@@ -325,21 +326,21 @@ def snw_max(snw: xarray.DataArray, freq: Freq = "YS-JUL") -> xarray.DataArray:
 
     Parameters
     ----------
-    snw : xarray.DataArray
+    snw : xr.DataArray
         Snow amount (mass per area).
-    freq : str
-        Resampling frequency.
+    freq : Freq
+        Resampling frequency. Default: "YS-JUL".
 
     Returns
     -------
-    xarray.DataArray
+    xr.DataArray
         The maximum snow amount over a given number of days for each period. [mass/area].
     """
     return generic.statistics(snw, statistic="max", freq=freq)
 
 
 @declare_units(snw="[snowamount]")
-def snw_max_doy(snw: xarray.DataArray, freq: Freq = "YS-JUL") -> xarray.DataArray:
+def snw_max_doy(snw: xr.DataArray, freq: Freq = "YS-JUL") -> xr.DataArray:
     """
     Day of year of maximum snow amount.
 
@@ -347,14 +348,14 @@ def snw_max_doy(snw: xarray.DataArray, freq: Freq = "YS-JUL") -> xarray.DataArra
 
     Parameters
     ----------
-    snw : xarray.DataArray
+    snw : xr.DataArray
         Surface snow amount.
-    freq : str
-        Resampling frequency.
+    freq : Freq
+        Resampling frequency. Default: "YS-JUL".
 
     Returns
     -------
-    xarray.DataArray
+    xr.DataArray
         The day of year at which snow amount reaches its maximum value.
     """
     # Identify periods where there is at least one non-null value for snow depth
@@ -368,7 +369,7 @@ def snw_max_doy(snw: xarray.DataArray, freq: Freq = "YS-JUL") -> xarray.DataArra
 
 
 @declare_units(snw="[snowamount]")
-def snow_melt_we_max(snw: xarray.DataArray, window: int = 3, freq: Freq = "YS-JUL") -> xarray.DataArray:
+def snow_melt_we_max(snw: xr.DataArray, window: int = 3, freq: Freq = "YS-JUL") -> xr.DataArray:
     """
     Maximum snow melt.
 
@@ -376,16 +377,16 @@ def snow_melt_we_max(snw: xarray.DataArray, window: int = 3, freq: Freq = "YS-JU
 
     Parameters
     ----------
-    snw : xarray.DataArray
+    snw : xr.DataArray
         Snow amount (mass per area).
     window : int
-        Number of days during which the melt is accumulated.
-    freq : str
-        Resampling frequency.
+        Number of days during which the melt is accumulated. Default: 3.
+    freq : Freq
+        Resampling frequency. Default: "YS-JUL".
 
     Returns
     -------
-    xarray.DataArray
+    xr.DataArray
         The maximum snow melt over a given number of days for each period. [mass/area].
     """
     # Compute change in SWE. Set melt as a positive change.
@@ -401,9 +402,7 @@ def snow_melt_we_max(snw: xarray.DataArray, window: int = 3, freq: Freq = "YS-JU
 
 
 @declare_units(snw="[snowamount]", pr="[precipitation]")
-def melt_and_precip_max(
-    snw: xarray.DataArray, pr: xarray.DataArray, window: int = 3, freq: Freq = "YS-JUL"
-) -> xarray.DataArray:
+def melt_and_precip_max(snw: xr.DataArray, pr: xr.DataArray, window: int = 3, freq: Freq = "YS-JUL") -> xr.DataArray:
     """
     Maximum snow melt and precipitation.
 
@@ -411,18 +410,18 @@ def melt_and_precip_max(
 
     Parameters
     ----------
-    snw : xarray.DataArray
+    snw : xr.DataArray
         Snow amount (mass per area).
-    pr : xarray.DataArray
+    pr : xr.DataArray
         Daily precipitation flux.
     window : int
-        Number of days during which the water input is accumulated.
-    freq : str
-        Resampling frequency.
+        Number of days during which the water input is accumulated. Default: 3.
+    freq : Freq
+        Resampling frequency. Default: "YS-JUL".
 
     Returns
     -------
-    xarray.DataArray
+    xr.DataArray
         The maximum snow melt plus precipitation over a given number of days for each period. [mass/area].
     """
     # Compute change in SWE. Set melt as a positive change.
@@ -445,7 +444,7 @@ def melt_and_precip_max(
     params="[]",
 )
 def standardized_groundwater_index(
-    gwl: xarray.DataArray,
+    gwl: xr.DataArray,
     freq: Freq | None = "MS",
     window: int = 1,
     dist: Literal["gamma", "genextreme", "lognorm"] | rv_continuous = "genextreme",
@@ -453,28 +452,32 @@ def standardized_groundwater_index(
     fitkwargs: dict | None = None,
     cal_start: DateStr | None = None,
     cal_end: DateStr | None = None,
-    params: Quantified | None = None,
+    params: xr.DataArray | None = None,
     **indexer,
-) -> xarray.DataArray:
+) -> xr.DataArray:
     r"""
     Standardized Groundwater Index (SGI).
 
     Parameters
     ----------
-    gwl : xarray.DataArray
+    gwl : xr.DataArray
         Groundwater head level.
-    freq : str, optional
-        Resampling frequency. A monthly or daily frequency is expected. Option `None` assumes
+    freq : Freq, optional
+        Resampling frequency. A monthly, weekly, or daily frequency is expected. Option `None` assumes
         that the desired resampling has already been applied input dataset and will skip the resampling step.
+        Default: "MS".
     window : int
         Averaging window length relative to the resampling frequency. For example, if `freq="MS"`,
         i.e. a monthly resampling, the window is an integer number of months.
-    dist : {"gamma", "genextreme", "lognorm"} or `rv_continuous`
-        Name of the univariate distribution, or a callable `rv_continuous` (see :py:mod:`scipy.stats`).
+        Default: 1.
+    dist : {"gamma", "genextreme", "lognorm"} or scipy.stats.rv_continuous
+        Name of the univariate distribution, or a callable scipy.stats.rv_continuous (see :py:mod:`scipy.stats`).
+        Default: "genextreme".
     method : {"APP", "ML", "PWM"}
-        Name of the fitting method, such as `ML` (maximum likelihood), `APP` (approximate).
+        Name of the fitting method, such as "ML" (maximum likelihood), "APP" (approximate).
         The approximate method uses a deterministic function that does not involve any optimization.
-        `PWM` should be used with a `lmoments3` distribution.
+        "PWM" should be used with a `lmoments3` distribution.
+        Default: "ML".
     fitkwargs : dict, optional
         Kwargs passed to ``xclim.compute.stats.fit`` used to impose values of certain parameters (`floc`, `fscale`).
     cal_start : DateStr, optional
@@ -483,7 +486,7 @@ def standardized_groundwater_index(
     cal_end : DateStr, optional
         End date of the calibration period. A `DateStr` is expected, that is a `str` in format `"YYYY-MM-DD"`.
         Default option `None` means that the calibration period finishes at the end of the input dataset.
-    params : xarray.DataArray, optional
+    params : xr.DataArray, optional
         Fit parameters.
         The `params` can be computed using ``xclim.compute.stats.standardized_index_fit_params`` in advance.
         The output can be given here as input, and it overrides other options.
@@ -493,7 +496,7 @@ def standardized_groundwater_index(
 
     Returns
     -------
-    xarray.DataArray, [unitless]
+    xr.DataArray, [unitless]
         Standardized Groundwater Index.
 
     See Also
@@ -560,7 +563,7 @@ def standardized_groundwater_index(
         freq=freq,
         window=window,
         dist=dist,
-        method=method,
+        method=method,  # type: ignore[arg-type]
         zero_inflated=zero_inflated,
         fitkwargs=fitkwargs,
         cal_start=cal_start,
@@ -572,38 +575,39 @@ def standardized_groundwater_index(
     return sgi
 
 
-@declare_units(q="[discharge]")
-def flow_index(q: xarray.DataArray, p: float = 0.95) -> xarray.DataArray:
+@declare_units(rivo="[discharge]")
+def flow_index(rivo: xr.DataArray, q: float = 0.95) -> xr.DataArray:
     """
     Flow index.
 
-    Calculate the pth percentile of daily streamflow normalized by the median flow.
+    Calculate the qth quantile of daily streamflow normalized by the median flow.
 
     Parameters
     ----------
-    q : xarray.DataArray
+    rivo : xr.DataArray
         Daily streamflow data.
-    p : float
-        Percentile for calculating the flow index, between 0 and 1. Default of 0.95 is for high flows.
+    q : float
+        Quantile for calculating the flow index, between 0 and 1. The higher the number the higher the flows.
+        Default: 0.95.
 
     Returns
     -------
-    xarray.DataArray
-        Normalized Qp, which is the p th percentile of daily streamflow normalized by the median flow.
+    xr.DataArray
+        Normalized rivoq, which is the qth quantile of daily streamflow normalized by the median flow.
 
     References
     ----------
     :cite:cts:`Clausen2000`
     """
-    qp = q.quantile(p, dim="time")
-    q_median = q.median(dim="time")
+    qp = rivo.quantile(q, dim="time")
+    q_median = rivo.median(dim="time")
     out = qp / q_median
     out.attrs["units"] = "1"
     return out
 
 
-@declare_units(q="[discharge]")
-def high_flow_frequency(q: xarray.DataArray, threshold_factor: int = 9, freq: Freq = "YS-OCT") -> xarray.DataArray:
+@declare_units(rivo="[discharge]")
+def high_flow_frequency(rivo: xr.DataArray, threshold_factor: int = 9, freq: Freq = "YS-OCT") -> xr.DataArray:
     """
     High flow frequency.
 
@@ -613,29 +617,31 @@ def high_flow_frequency(q: xarray.DataArray, threshold_factor: int = 9, freq: Fr
 
     Parameters
     ----------
-    q : xarray.DataArray
+    rivo : xr.DataArray
         Daily streamflow data.
     threshold_factor : int
-        Factor by which the median flow is multiplied to set the high flow threshold, default is 9.
-    freq : str
-        Resampling frequency, default is 'YS-OCT' for water year starting in October and ending in September.
+        Factor by which the median flow is multiplied to set the high flow threshold. Default: 9.
+    freq : Freq
+        Resampling frequency.
+        Default is "YS-OCT".
+        The default value is for water year starting in October and ending in September.
 
     Returns
     -------
-    xarray.DataArray
+    xr.DataArray
         Number of high flow days.
 
     References
     ----------
     :cite:cts:`addor2018,Clausen2000`
     """
-    median_flow = q.median(dim="time")
-    thresh = (threshold_factor * median_flow).assign_attrs(units=q.attrs["units"])
-    return generic.count_occurrences(q, condition=">", thresh=thresh, freq=freq)
+    median_flow = rivo.median(dim="time")
+    thresh = (threshold_factor * median_flow).assign_attrs(units=rivo.attrs["units"])
+    return generic.count_occurrences(rivo, condition=">", thresh=thresh, freq=freq)
 
 
-@declare_units(q="[discharge]")
-def low_flow_frequency(q: xarray.DataArray, threshold_factor: float = 0.2, freq: Freq = "YS-OCT") -> xarray.DataArray:
+@declare_units(rivo="[discharge]")
+def low_flow_frequency(rivo: xr.DataArray, threshold_factor: float = 0.2, freq: Freq = "YS-OCT") -> xr.DataArray:
     """
     Low flow frequency.
 
@@ -645,29 +651,31 @@ def low_flow_frequency(q: xarray.DataArray, threshold_factor: float = 0.2, freq:
 
     Parameters
     ----------
-    q : xarray.DataArray
+    rivo : xr.DataArray
         Daily streamflow data.
     threshold_factor : float
-        Factor by which the mean flow is multiplied to set the low flow threshold, default is 0.2.
-    freq : str
-        Resampling frequency, default is 'YS-OCT' for water year starting in October and ending in September.
+        Factor by which the mean flow is multiplied to set the low flow threshold. Default: 0.2.
+    freq : Freq
+        Resampling frequency.
+        Default is "YS-OCT".
+        The default value is for water year starting in October and ending in September.
 
     Returns
     -------
-    xarray.DataArray
+    xr.DataArray
         Number of low flow days.
 
     References
     ----------
     :cite:cts:`Olden2003`
     """
-    mean_flow = q.mean(dim="time")
-    thresh = (threshold_factor * mean_flow).assign_attrs(units=q.attrs["units"])
-    return generic.count_occurrences(q, condition="<", thresh=thresh, freq=freq)
+    mean_flow = rivo.mean(dim="time")
+    thresh = (threshold_factor * mean_flow).assign_attrs(units=rivo.attrs["units"])
+    return generic.count_occurrences(rivo, condition="<", thresh=thresh, freq=freq)
 
 
 @declare_units(pr="[precipitation]")
-def antecedent_precipitation_index(pr: xarray.DataArray, window: int = 7, p_exp: float = 0.935) -> xarray.DataArray:
+def antecedent_precipitation_index(pr: xr.DataArray, window: int = 7, p_exp: float = 0.935) -> xr.DataArray:
     """
     Antecedent Precipitation Index.
 
@@ -676,16 +684,16 @@ def antecedent_precipitation_index(pr: xarray.DataArray, window: int = 7, p_exp:
 
     Parameters
     ----------
-    pr : xarray.DataArray
+    pr : xr.DataArray
         Daily precipitation data.
     window : int
-        Window for the days of precipitation data to be weighted and summed, default is 7.
+        Window for the days of precipitation data to be weighted and summed. Default: 7.
     p_exp : float
-        Weighting exponent, default is 0.935.
+        Weighting exponent. Default: 0.935.
 
     Returns
     -------
-    xarray.DataArray
+    xr.DataArray
         Antecedent Precipitation Index.
 
     References
@@ -694,7 +702,7 @@ def antecedent_precipitation_index(pr: xarray.DataArray, window: int = 7, p_exp:
     """
     pr = rate2amount(pr)
     pr = convert_units_to(pr, "mm", context="hydro")
-    weights = xarray.DataArray(
+    weights = xr.DataArray(
         list(reversed([p_exp ** (idx - 1) for idx in range(1, window + 1)])),
         dims="window_dim",
     )
@@ -703,14 +711,13 @@ def antecedent_precipitation_index(pr: xarray.DataArray, window: int = 7, p_exp:
     return out
 
 
-# TODO: change a to `area`?
-@declare_units(q="[discharge]", pr="[precipitation]", area="[area]")
+@declare_units(rivo="[discharge]", pr="[precipitation]", area="[area]")
 def runoff_ratio(
-    q: xarray.DataArray,
-    pr: xarray.DataArray,
+    rivo: xr.DataArray,
+    pr: xr.DataArray,
     area: Quantified,
     freq: Freq = "YS",
-) -> xarray.DataArray:
+) -> xr.DataArray:
     """
     Runoff ratio.
 
@@ -718,18 +725,18 @@ def runoff_ratio(
 
     Parameters
     ----------
-    q : xarray.DataArray
-        Streamflow in discharge units.
-    pr : xarray.DataArray
-        Mean daily precipitation in precipitation units.
+    rivo : xr.DataArray
+        Daily streamflow data.
+    pr : xr.DataArray
+        Mean daily precipitation.
     area : Quantified
-        Watershed area in area units.
-    freq : str
-        Resampling frequency.
+        Watershed area.
+    freq : Freq
+        Resampling frequency. Default: "YS".
 
     Returns
     -------
-    xarray.DataArray
+    xr.DataArray
         Runoff ratio (dimensionless).
 
     Notes
@@ -746,18 +753,18 @@ def runoff_ratio(
     - For snow-driven watersheds, spring runoff ratios are typically higher than
       annual runoff ratios, as snowmelt generates concentrated runoff events.
     - Temporal analysis: Yearly values computed from seasonal daily data and yearly data, depending on chosen frequency.
-      (e.g., 'YS' for yearly starting Jan, or 'QS-DEC' for seasons, '30YS' to compute the value over slices of 30 years
+      (e.g., "YS" for yearly starting Jan, or "QS-DEC" for seasons, '30YS' to compute the value over slices of 30 years
       from the start of the time series).
 
     References
     ----------
-    :cite:cts:'knoben_2024'
+    :cite:cts:`knoben_2024`
     """
-    q = convert_units_to(q, "mm3/hr")
+    rivo = convert_units_to(rivo, "mm3/hr")
     area = convert_units_to(area, "mm2")
     pr = convert_units_to(pr, "mm/hr")
 
-    runoff = q / area
+    runoff = rivo / area
     runoff_freq = runoff.resample(time=freq).mean()
     pr_freq = pr.resample(time=freq).mean()
     out = runoff_freq / pr_freq
@@ -766,7 +773,7 @@ def runoff_ratio(
 
 
 @declare_units(pr="[precipitation]", evspsblpot="[precipitation]")
-def aridity_index(pr: xarray.DataArray, evspsblpot: xarray.DataArray, freq: Freq = "YS") -> xarray.DataArray:
+def aridity_index(pr: xr.DataArray, evspsblpot: xr.DataArray, freq: Freq = "YS") -> xr.DataArray:
     """
     Aridity index.
 
@@ -775,16 +782,17 @@ def aridity_index(pr: xarray.DataArray, evspsblpot: xarray.DataArray, freq: Freq
 
     Parameters
     ----------
-    pr : array_like
+    pr : xr.DataArray
         Precipitation.
-    evspsblpot : array_like
+    evspsblpot : xr.DataArray
         Potential evapotranspiration.
-    freq : str
+    freq : Freq
         Resampling frequency. A monthly or yearly frequency is expected.
+        Default: "YS".
 
     Returns
     -------
-    float
+    xr.DataArray
         Aridity index per time step (Unitless).
 
     Notes
@@ -800,7 +808,7 @@ def aridity_index(pr: xarray.DataArray, evspsblpot: xarray.DataArray, freq: Freq
 
     References
     ----------
-    :cite:cts:'zomer_2022'
+    :cite:cts:`zomer_2022`
     """
     evspsblpot = convert_units_to(evspsblpot, pr)
     pr = pr.resample(time=freq).mean()
@@ -819,36 +827,38 @@ def _timemax(da):
 
 
 # TODO: Change the indicator name? That seems a bit off
-@declare_units(snw="[snowamount]", q="[discharge]")
+@declare_units(snw="[snowamount]", rivo="[discharge]")
 def lag_snowpack_flow_peaks(
-    snw: xarray.DataArray,
-    q: xarray.DataArray,
+    snw: xr.DataArray,
+    rivo: xr.DataArray,
     freq: Freq = "YS-OCT",
-    p: float = 0.9,
-) -> xarray.DataArray:
+    q: float = 0.9,
+) -> xr.DataArray:
     """
     Time lag between maximum snowpack and river high flows.
 
     Number of days between the annual maximum snowpack, measured by the surface snow
-    amount, and the mean date when river flow exceeds a percentile threshold
+    amount, and the mean date when river flow exceeds a quantile threshold
     during a given year.
     If the time lag between maximum snowpack and river high flows is ≤ 50 days,
     the watershed is likely in a nival regime.
 
     Parameters
     ----------
-    snw : xarray.DataArray
+    snw : xr.DataArray
         Surface snow amount.
-    q : xarray.DataArray
-        Streamflow.
-    freq : str
-        Resampling frequency. Defaults to the water year starting on the 1st of October.
-    p : float
-        Percentile for calculating the flow index, between 0 and 1. Default of 0.9 is for high flows.
+    rivo : xr.DataArray
+        Daily streamflow data.
+    freq : Freq
+        Resampling frequency. Default: "YS-OCT".
+        The default value represents the water year starting on the 1st of October.
+    q : float
+        Quantile for calculating the flow index, between 0 and 1. The higher the number the higher the flows.
+        Default: 0.9.
 
     Returns
     -------
-    xarray.DataArray
+    xr.DataArray
         Number of days between maximum snowpack and the circular mean date of high flow days.
 
     See Also
@@ -873,22 +883,22 @@ def lag_snowpack_flow_peaks(
     # delta time between snw_max and t0
     dt_snw_max = resample_map(snw, "time", freq, _timemax) - t0
     # Convert to float, and ensure a NaT gets converted to a nan
-    dt_snw_max = xarray.where(dt_snw_max.isnull(), np.nan, dt_snw_max.astype("timedelta64[s]").astype(float))
+    dt_snw_max = xr.where(dt_snw_max.isnull(), np.nan, dt_snw_max.astype("timedelta64[s]").astype(float))
 
-    def _mean_timedelta_over_perc(q, p, t0):
-        dt_q = (q.time - t0).astype("timedelta64[s]").astype(float)
-        thresh = q.quantile(q=p, dim="time")
-        return dt_q.where(q >= thresh).mean(dim="time")
+    def _mean_timedelta_over_perc(rivo, q, t0):
+        dt_q = (rivo.time - t0).astype("timedelta64[s]").astype(float)
+        thresh = rivo.quantile(q=q, dim="time")
+        return dt_q.where(rivo >= thresh).mean(dim="time")
 
-    dt_high_q = resample_map(q, "time", freq, _mean_timedelta_over_perc, map_kwargs={"p": p, "t0": t0})
+    dt_high_q = resample_map(rivo, "time", freq, _mean_timedelta_over_perc, map_kwargs={"q": q, "t0": t0})
 
     lag = (dt_high_q - dt_snw_max) / (86400)
     lag.attrs["units"] = "days"
     return lag
 
 
-@declare_units(q="[discharge]")
-def sen_slope(q: xarray.DataArray, freq: Freq = "YS") -> tuple[xarray.DataArray, xarray.DataArray]:
+@declare_units(rivo="[discharge]")
+def sen_slope(rivo: xr.DataArray, freq: Freq = "YS") -> tuple[xr.DataArray, xr.DataArray]:
     """
     Temporal robustness analysis of streamflow.
 
@@ -896,16 +906,16 @@ def sen_slope(q: xarray.DataArray, freq: Freq = "YS") -> tuple[xarray.DataArray,
 
     Parameters
     ----------
-    q : xarray.DataArray
-        Observed streamflow vector.
-    freq : str
-        Resampling frequency.
+    rivo : xr.DataArray
+        Daily streamflow data.
+    freq : Freq
+        Resampling frequency. Default: "YS".
 
     Returns
     -------
-    sen_slope : xarray.DataArray, [dimensionless]
+    sen_slope: xr.DataArray, [dimensionless]
         Sen's slope estimates.
-    p_value : xarray.DataArray, [dimensionless]
+    p_value: xr.DataArray, [dimensionless]
         Mann-Kendall metric indicating slope tendency.
 
     Notes
@@ -925,11 +935,15 @@ def sen_slope(q: xarray.DataArray, freq: Freq = "YS") -> tuple[xarray.DataArray,
 
     import pymannkendall as mk  # pylint: disable=import-outside-toplevel
 
+    def _mann_kendall_test(q):
+        mk_output = mk.original_test(q)
+        return np.array([mk_output.slope, mk_output.p])
+
     def _mann_kendall(q, freq):
         qr = q.resample(time=freq).mean()
         qr = split_time_to_season_year(qr, freq)
-        out = xarray.apply_ufunc(
-            lambda q: (lambda mk_output: np.array([mk_output.slope, mk_output.p]))(mk.original_test(q)),
+        out = xr.apply_ufunc(
+            _mann_kendall_test,
             qr,
             input_core_dims=[["time"]],
             output_core_dims=[["var"]],
@@ -940,16 +954,16 @@ def sen_slope(q: xarray.DataArray, freq: Freq = "YS") -> tuple[xarray.DataArray,
         p_vals = out.isel(var=1)
         return sen_slope, p_vals
 
-    sen_slope, p_value = _mann_kendall(q, freq)
+    sen_slope, p_value = _mann_kendall(rivo, freq)
     sen_slope.attrs["units"] = ""
     p_value.attrs["units"] = ""
     return sen_slope, p_value
 
 
-@declare_units(q="[discharge]", qsim="[discharge]")
+@declare_units(rivo="[discharge]", rivosim="[discharge]")
 def sen_slope_ratio(
-    q: xarray.Dataset, qsim: xarray.DataArray, freq: Freq = "YS"
-) -> tuple[xarray.DataArray, xarray.DataArray, xarray.DataArray, xarray.DataArray, xarray.DataArray]:
+    rivo: xr.Dataset, rivosim: xr.DataArray, freq: Freq = "YS"
+) -> tuple[xr.DataArray, xr.DataArray, xr.DataArray, xr.DataArray, xr.DataArray]:
     """
     Temporal robustness analysis of streamflow.
 
@@ -958,24 +972,24 @@ def sen_slope_ratio(
 
     Parameters
     ----------
-    q : xarray.DataArray
+    rivo : xr.DataArray
         Observed streamflow vector.
-    qsim : xarray.DataArray, optional
+    rivosim : xr.DataArray, optional
         Simulated streamflow vector.
-    freq : str
-        Resampling frequency.
+    freq : Freq
+        Resampling frequency. Default: "YS".
 
     Returns
     -------
-    sen_slope : xarray.DataArray, [dimensionless]
+    sen_slope: xr.DataArray, [dimensionless]
         Sen's slope estimates.
-    p_value: xarray.DataArray, [dimensionless]
+    p_value: xr.DataArray, [dimensionless]
         Mann-Kendall metric indicating slope tendency.
-    sen_slope_sim: xarray.DataArray, [dimensionless]
+    sen_slope_sim: xr.DataArray, [dimensionless]
         Sen's slope estimates of the simulation dataset.
-    p_value_sim: xarray.DataArray, [dimensionless]
+    p_value_sim: xr.DataArray, [dimensionless]
         Mann-Kendall metric indicating slope tendency of the simulation dataset.
-    ratio: xarray.DataArray, [dimensionless]
+    ratio: xr.DataArray, [dimensionless]
         Ratio of the slopes.
 
     Notes
@@ -989,18 +1003,16 @@ def sen_slope_ratio(
     ----------
     :cite:cts:`sauquet_2025`
     """
-    sen_slope_obs, p_value = sen_slope(q, freq)
-    sen_slope_sim, p_value_sim = sen_slope(qsim, freq)
-    sen_slope_sim = sen_slope_sim  # TODO: What's going on here?
-    p_value_sim = p_value_sim  # TODO: What's going on here?
+    sen_slope_obs, p_value = sen_slope(rivo, freq)
+    sen_slope_sim, p_value_sim = sen_slope(rivosim, freq)
     ratio = (sen_slope_obs / sen_slope_sim).assign_attrs({"units": ""})
     return sen_slope_obs, p_value, sen_slope_sim, p_value_sim, ratio
 
 
-@declare_units(q="[discharge]")
+@declare_units(rivo="[discharge]")
 def base_flow_index_seasonal_ratio(
-    q: xarray.DataArray, freq: Freq = "QS-DEC", numerator: str = "DJF", denominator: str = "JJA"
-) -> tuple[DataArray, DataArray, DataArray, DataArray, DataArray]:
+    rivo: xr.DataArray, freq: Freq = "QS-DEC", numerator: str = "DJF", denominator: str = "JJA"
+) -> tuple[xr.DataArray, xr.DataArray]:
     """
     Seasonal Base flow index (bfi) and ratio of winter to summer base flow index.
 
@@ -1009,20 +1021,20 @@ def base_flow_index_seasonal_ratio(
 
     Parameters
     ----------
-    q : xarray.DataArray
+    rivo : xr.DataArray
         Rate of river discharge.
-    freq : str
-        Resampling frequency.
+    freq : Freq
+        Resampling frequency. Default: "QS-DEC".
     numerator : str
-        String indicating the season in the numerator of the ratio.
+        String indicating the season in the numerator of the ratio. Default: "DJF".
     denominator : str
-        String indicating the season in the denominator of the ratio.
+        String indicating the season in the denominator of the ratio. Default: "JJA".
 
     Returns
     -------
-    xarray.DataArray, [dimensionless]
+    xr.DataArray, [dimensionless]
         Base flow index with a season coordinate.
-    xarray.DataArray, [dimensionless]
+    xr.DataArray, [dimensionless]
         Base flow index winter to summer ratio.
 
     Notes
@@ -1035,7 +1047,7 @@ def base_flow_index_seasonal_ratio(
     :cite:cts:`singh_2019`
     :cite:cts:`jaffres_2021`
     """
-    bfi = split_time_to_season_year(base_flow_index(q, freq), freq)
+    bfi = split_time_to_season_year(base_flow_index(rivo, freq), freq)
     den = bfi.sel(season=denominator)
     ratio = bfi.sel(season=numerator) / den.where(den > 0)
     ratio = ratio.assign_attrs({"units": "", "denominator": denominator, "numerator": numerator})

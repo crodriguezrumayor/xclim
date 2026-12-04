@@ -8,28 +8,30 @@ variable. The functions defined here are the building blocks for most xclim indi
 A generic index function should take in one or multiple variable in the form of :py:class:`xarray.DataArray`,
 as its first arguments. Almost all functions here should also take a `freq` argument, defining the resampling period.
 A specific vocabulary and annotations are used in this submodule to define arguments as clearly as possible.
-The vocabulary is strongly inspired from `clix-meta <https://github.com/clix-meta/clix-meta/>`_.
+The vocabulary is strongly inspired from `clix-meta`_.
 
 - ``data: xr.DataArray`` : The first(s) arguments of all index function. When multiple variables are required,
     an integer suffix is added.
 - ``statistic: Reducer`` : The name of a time-reducing operation, usually a built-in numpy/xarray method or a member of
-    :py:data:`~xclim.indices.reducers.XCLIM_OPS`.
+    :py:data:`~xclim.compute.reducers.XCLIM_OPS`.
 - ``condition: Condition`` : The string or symbol of a binary comparison operator. Should usually be a key or valid of
-    :py:data:`~xclim.indices.helpers.BINARY_OPS`.
+    :py:data:`~xclim.compute.helpers.BINARY_OPS`.
 - ``thresh: Quantified`` : A threshold for thresholded index. Usually a string with a value and units (``" 0 °C"``),
     index functions should also accept non-temporal DataArrays and pint Quantity objects.
 - ``freq: Freq`` : A frequency string referring to a pandas
     `date offset object <https://pandas.pydata.org/docs/user_guide/timeseries.html#dateoffset-objects>`_.
-    Xclim only officially supports the frequency strings that xarray's implementation of CFtime supports,
+    `xclim` only officially supports the frequency strings that xarray's implementation of CFtime supports,
     so the ones completely independent of a specific calendar.
 - ``**indexer`` : Time selection arguments as implemented by :py:func:`~xclim.core.calendar.select_time`.
+
+.. _clix-meta: https://github.com/clix-meta/clix-meta
 """
 
 from __future__ import annotations
 
 import ast
-from collections.abc import Sequence
-from typing import Literal
+from collections.abc import Callable, Sequence
+from typing import Any, Literal
 
 import numpy as np
 import xarray as xr
@@ -84,7 +86,11 @@ __all__ = [
 
 
 def statistics(
-    data: xr.DataArray, statistic: Reducer, freq: Freq | str, out_units: str | None = None, **indexer
+    data: xr.DataArray,
+    statistic: Reducer | Callable,
+    freq: Freq | None,
+    out_units: str | None = None,
+    **indexer,
 ) -> xr.DataArray:
     r"""
     Calculate a statistic over the data for each requested period.
@@ -93,10 +99,11 @@ def statistics(
     ----------
     data : xr.DataArray
         Input data.
-    statistic : {"min", "max", "mean", "std", "var", 'count', 'sum', 'integral', 'doymax', 'doymin'} or Callable
+    statistic : {"min", "max", "mean", "std", "var", "count", "sum", "integral", "doymax", "doymin"} or Callable
         Reducing operation. It can either be a DataArray method or a function that can be applied to a DataArray.
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
+        If None, time dimension is reduced completely.
     out_units : str, optional
         Output units to assign (no unit conversion is performed).
         Only necessary if `statistic` is function not supported by :py:func:`xclim.core.units.to_agg_units`.
@@ -107,25 +114,33 @@ def statistics(
     -------
     xr.DataArray
         {statistic} of the data.
+
+    Examples
+    --------
+    The following would compute for each grid cell the minimum wind speed
+    at the seasonal frequency, i.e. DJF, MAM, JJA, SON, DJF, etc.:
+
+    >>> from xclim.compute.generic import statistics
+    >>> fg = xr.open_dataset(path_to_sfcWind_file).sfcWind
+    >>> fg_min = statistics(fg, statistic="min", freq="QS-DEC")
+
+    The following would compute for each grid cell of file `tas.day.nc` the mean temperature
+    at the seasonal frequency, i.e. DJF, MAM, JJA, SON, DJF, etc.:
+
+    >>> t = xr.open_dataset(path_to_tas_file).tas
+    >>> tg = statistics(t, statistic="mean", freq="QS-DEC")
     """
     data = select_time(data, **indexer)
     if isinstance(statistic, str):
         # Get function for xclim-implemented statistics
         statistic = XCLIM_OPS.get(statistic, statistic)
-    if statistic == "sum" and is_temporal_rate(data):
-        statistic = "integral"
-    if isinstance(statistic, str):
-        out: xr.DataArray = getattr(data.resample(time=freq), statistic.replace("integral", "sum"))(
-            dim="time", keep_attrs=True
-        )
-    else:
-        with xr.set_options(keep_attrs=True):
-            out: xr.DataArray = resample_map(data, "time", freq, statistic)
-
+    with xr.set_options(keep_attrs=True):
+        out = resample_map(data, "time", freq, statistic if statistic != "integral" else "sum")
     if out_units is not None:
         return out.assign_attrs(units=out_units)
-
-    return to_agg_units(out, data, statistic)
+    statistic = "integral" if (statistic == "sum" and is_temporal_rate(data)) else statistic
+    out = to_agg_units(out, data, statistic)
+    return out
 
 
 def running_statistics(
@@ -133,9 +148,9 @@ def running_statistics(
     window: int,
     window_statistic: Reducer,
     statistic: Reducer,
-    freq: Freq,
+    freq: Freq | None,
     window_center: bool = True,
-    out_units=None,
+    out_units: str | None = None,
     **indexer,
 ) -> xr.DataArray:
     r"""
@@ -153,11 +168,12 @@ def running_statistics(
         Operation to apply to the rolling window.
     statistic : {"min", "max", "mean", "std", "var", "count", "sum", "integral", "doymax", "doymin"} or Callable
         Reducing operation. Can either be a DataArray method or a function that can be applied to a DataArray.
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
-        Resampling is done after the running statistic.
+        Resampling is done after the running statistic. If None, time dimension is reduced completely.
     window_center : bool
         If True, the window is centered on the date. If False, the window is right-aligned.
+        Default: True.
     out_units : str, optional
         Output units to assign.
         Only necessary if `statistic` is a function not supported by :py:func:`xclim.core.units.to_agg_units`.
@@ -186,9 +202,9 @@ def thresholded_statistics(
     condition: Condition,
     thresh: Quantified,
     statistic: Reducer,
-    freq: Freq,
+    freq: Freq | None,
     constrain: Sequence[Condition] | None = None,
-    out_units=None,
+    out_units: str | None = None,
     **indexer,
 ) -> xr.DataArray:
     """
@@ -206,8 +222,9 @@ def thresholded_statistics(
         Threshold, should have the same dimensionality as ``data``.
     statistic :  {"min", "max", "mean", "std", "var", "count", "sum", "integral", "doymin", "doymax"} or Callable
         Reducing operation. Can either be a DataArray method or a function that can be applied to a DataArray.
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
+        If None, the time dimension is completely reduced.
     constrain : sequence of str, optional
         Allowed conditions, to be used when creating a more specific indicator from this function.
     out_units : str, optional
@@ -220,6 +237,15 @@ def thresholded_statistics(
     -------
     xr.DataArray
         {statistic} of data where it is {condition} {thresh}.
+
+    Examples
+    --------
+    The following would compute for each grid cell of file `pr.day.nc` the average precipitation fallen over days with
+    precipitation >= 5 mm at seasonal frequency, i.e. DJF, MAM, JJA, SON, DJF, etc.:
+
+    >>> from xclim.compute.generic import thresholded_statistics
+    >>> pr = xr.open_dataset(path_to_pr_file).pr
+    >>> daily_int = thresholded_statistics(pr, condition=">=", thresh="5 mm/day", statistic="mean", freq="QS-DEC")
     """
     thresh = convert_units_to(thresh, data, context="infer")
 
@@ -235,7 +261,7 @@ def thresholded_running_statistics(
     window: int,
     window_statistic: Reducer,
     statistic: Reducer,
-    freq: Freq,
+    freq: Freq | None,
     window_center: bool = True,
     constrain: Sequence[Condition] | None = None,
     out_units: str | None = None,
@@ -260,11 +286,12 @@ def thresholded_running_statistics(
         Operation to apply to the rolling window.
     statistic : {"min", "max", "mean", "std", "var", "count", "sum", "integral", "doymax", "doymin"} or Callable
         Reducing operation. Can either be a DataArray method or a function that can be applied to a DataArray.
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
-        Resampling is done after the running statistic.
+        Resampling is done after the running statistic. If None, time dimension is reduced completely.
     window_center : bool
         If True, the window is centered on the date. If False, the window is right-aligned.
+        Default: True.
     constrain : sequence of str, optional
         Allowed conditions, to be used when creating a more specific indicator from this function.
     out_units : str, optional
@@ -298,7 +325,7 @@ def count_occurrences(
     data: xr.DataArray,
     condition: Condition,
     thresh: Quantified,
-    freq: Freq,
+    freq: Freq | None,
     constrain: Sequence[Condition] | None = None,
     **indexer,
 ) -> xr.DataArray:
@@ -316,8 +343,9 @@ def count_occurrences(
         Logical comparison operator. Comparison is done as ``data {condition} thresh``.
     thresh : Quantified
         Threshold value. Should have the same dimensionality as data.
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
+        If None, the time dimension is completely reduced.
     constrain : sequence of str, optional
         Allowed conditions, to be used when creating a more specific indicator from this function.
     **indexer : {dim: indexer, }, optional
@@ -329,8 +357,8 @@ def count_occurrences(
         Number of timesteps where data {condition} {thresh}.
     """
     thresh = convert_units_to(thresh, data, context="infer")
-    cond = compare(select_time(data, **indexer), condition, thresh, constrain) * 1
-    out = cond.resample(time=freq).sum(dim="time")
+    cond = compare(select_time(data, **indexer), condition, thresh, constrain)
+    out = resample_map(cond, "time", freq, "sum", map_kwargs={"dim": "time"})
     return to_agg_units(out, data, "count")
 
 
@@ -339,7 +367,7 @@ def count_domain_occurrences(
     data: xr.DataArray,
     low_bound: Quantified,
     high_bound: Quantified,
-    freq: Freq,
+    freq: Freq | None,
     low_condition: Literal[">", ">=", "gt", "ge"] = ">",
     high_condition: Literal["<", "<=", "lt", "le"] = "<=",
     **indexer,
@@ -358,14 +386,17 @@ def count_domain_occurrences(
         Minimum value.
     high_bound : Quantified
         Maximum value.
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods defined in :ref:`timeseries.resampling`.
-    low_condition : {'>', '>=', 'gt', 'ge'}
-        The comparison operator to use on the lower bound. Default is ">" which means
-        equality does not fulfill the condition.
-    high_condition : {'<', '<=', 'lt', 'le'}
-        The comparison operator to use on the higher bound. Default is "<=" which means
-        equality does fulfill the condition.
+        If None, the time dimension is completely reduced.
+    low_condition : {">", ">=", "gt", "ge"}
+        The comparison operator to use on the lower bound.
+        ">" means that equality does not fulfill the condition.
+        Default: ">".
+    high_condition : {"<", "<=", "lt", "le"}
+        The comparison operator to use on the higher bound.
+        "<=" means that equality does fulfill the condition.
+        Default: "<="
     **indexer : {dim: indexer, }, optional
         Time attribute and values over which to subset the array. See :py:func:`xclim.core.calendar.select_time`.
 
@@ -381,7 +412,7 @@ def count_domain_occurrences(
         & compare(data, high_condition, high, constrain=("<", "<="))
     ) * 1
     cond = select_time(cond, **indexer)
-    out = cond.resample(time=freq).sum(dim="time")
+    out = resample_map(cond, "time", freq, "sum", map_kwargs={"dim": "time"})
     return to_agg_units(out, data, "count")
 
 
@@ -393,7 +424,7 @@ def bivariate_count_occurrences(
     condition2: Condition | None,
     thresh1: Quantified,
     thresh2: Quantified | None,
-    freq: Freq,
+    freq: Freq | None,
     var_reducer: Literal["all", "any"] = "all",
     constrain1: Sequence[Condition] | None = None,
     constrain2: Sequence[Condition] | None = None,
@@ -421,11 +452,13 @@ def bivariate_count_occurrences(
     thresh2 : Quantified, optional
         Threshold for data variable 2.
         If None, ``thresh1`` is used.
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
+        If None, the time dimension is completely reduced.
     var_reducer : {"all", "any"}
         The condition must either be fulfilled on *all* or *any* variables
         for the timestep to be considered an occurrence.
+        Default: "all".
     constrain1 : sequence of str, optional
         Allowed comparison operators for variable 1, None to allow all.
     constrain2 : sequence of str, optional
@@ -442,6 +475,17 @@ def bivariate_count_occurrences(
     Notes
     -----
     Sampling length is derived from `data1`.
+
+    Examples
+    --------
+    To compute the number of days with intense rainfall while minimum temperatures dip below -0.2C:
+
+    >>> from xclim.compute.generic import bivariate_count_occurrences
+    >>> pr = xr.open_dataset(path_to_pr_file).pr
+    >>> tasmin = xr.open_dataset(path_to_tasmin_file).tasmin
+    >>> hplt = bivariate_count_occurrences(
+    ...     data1=pr, data2=tasmin, condition1=">=", condition2="<", thresh1="10 mm/d", thresh2="-0.2 degC", freq="YS"
+    ... )
     """
     if thresh2 is None:
         thresh2 = thresh1
@@ -460,18 +504,17 @@ def bivariate_count_occurrences(
         cond = cond1 | cond2
     else:
         raise ValueError(f"Unsupported value for var_reducer: {var_reducer}")
-
     cond = select_time(cond, **indexer)
-    out = cond.resample(time=freq).sum()
+    out = resample_map(cond, "time", freq, "sum", map_kwargs={"dim": "time"})
     return to_agg_units(out, data1, "count", dim="time")
 
 
 def count_percentile_occurrences(
     data: xr.DataArray,
-    percentile: float,
+    per: float,
     condition: Condition,
     reference_period: TimeRange,
-    freq: Freq,
+    freq: Freq | None,
     window: int = 5,
     bootstrap: bool = False,
     constrain: Sequence[Condition] | None = None,
@@ -489,23 +532,25 @@ def count_percentile_occurrences(
     ----------
     data : xr.DataArray
         An array. Should have a daily step.
-    percentile : float
+    per : float
         The percentile to compute on the reference period, between 0 and 100.
     condition :  {">", "gt", "<", "lt", ">=", "ge", "<=", "le", "==", "eq", "!=", "ne"}
         Logical comparison operator. Computed as  ``data[i] {condition} climatology[doy(i)]``.
     reference_period : tuple of two dates
         Start and end of the period used to compute the percentiles. Dates should be given as YYYY-MM-DD.
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
-        This function only makes sense with annual frequencies.
+        This function only makes sense with annual frequencies. If None, time dimension is reduced completely.
     window : int
         The number of days on each side of the given day-of-year to include in the climatology.
+        Default: 5.
     bootstrap : bool
         Flag to run bootstrapping of percentiles. Used by percentile_bootstrap decorator.
         Bootstrapping is only useful when the percentiles are computed on a part of the studied sample (like here).
         This period, common to percentiles and the sample must be bootstrapped to avoid inhomogeneities with
-        the rest of the time series
+        the rest of the time series.
         Note that bootstrapping is computationally expensive.
+        Default: False.
     constrain : sequence of str, optional
         Allowed conditions. None to allow them all.
     **indexer : {dim: indexer, }, optional
@@ -516,16 +561,16 @@ def count_percentile_occurrences(
     Returns
     -------
     xr.DataArray
-        Number of timesteps where data is {condition} the {percentile}th percentile computed over {reference_period}.
+        Number of timesteps where data is {condition} the {per}th percentile computed over {reference_period}.
     """
-    clim = percentile_doy(data.sel(time=slice(*reference_period)), window=window, per=percentile)
+    clim = percentile_doy(data.sel(time=slice(*reference_period)), window=window, per=per)
     data = select_time(data, **indexer)
 
     @percentile_bootstrap
-    def _count_percentile_occurrences(data, per, freq, bootstrap, op):
+    def _count_percentile_occurrences(data, per, freq, bootstrap, condition):
         thresh = resample_doy(clim, data)
-        cond = compare(data, op, thresh, constrain)
-        out = cond.resample(time=freq).sum()
+        cond = compare(data, condition, thresh, constrain)
+        out = resample_map(cond, "time", freq, "sum", map_kwargs={"dim": "time"})
         return to_agg_units(out, data, "count", dim="time")
 
     return _count_percentile_occurrences(data, clim, freq, bootstrap, condition)
@@ -536,10 +581,10 @@ def count_thresholded_percentile_occurrences(
     data: xr.DataArray,
     data_condition: Condition,
     thresh: Quantified,
-    percentile: float,
+    per: float,
     condition: Condition,
     reference_period: TimeRange,
-    freq: Freq,
+    freq: Freq | None,
     window: int = 5,
     bootstrap: bool = False,
     constrain: Sequence[Condition] | None = None,
@@ -562,23 +607,24 @@ def count_thresholded_percentile_occurrences(
         Logical comparison operator to filter data with threshold.
     thresh : Quantified
         Threshold for the ``data_condition``.
-    percentile : float
+    per : float
         The percentile to compute on the reference period, between 0 and 100.
     condition :  {">", "gt", "<", "lt", ">=", "ge", "<=", "le", "==", "eq", "!=", "ne"}
         Logical comparison operator to find occurrences. Computed as  ``data[i] {condition} climatology[doy(i)]``.
     reference_period : tuple of two dates
         Start and end of the period used to compute the percentiles. Dates should be given as YYYY-MM-DD.
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
-        This function only makes sense with annual frequencies.
+        This function only makes sense with annual frequencies. If None, time dimension is reduced completely.
     window : int
-        The number of days on each side of the given day-of-year to include in the climatology.
+        The number of days on each side of the given day-of-year to include in the climatology. Default: 5.
     bootstrap : bool
         Flag to run bootstrapping of percentiles. Used by percentile_bootstrap decorator.
         Bootstrapping is only useful when the percentiles are computed on a part of the studied sample (like here).
         This period, common to percentiles and the sample must be bootstrapped to avoid inhomogeneities with
-        the rest of the time series
+        the rest of the time series.
         Note that bootstrapping is computationally expensive.
+        Default: False.
     constrain : sequence of str, optional
         Allowed conditions. None to allow them all.
     **indexer : {dim: indexer, }, optional
@@ -589,14 +635,14 @@ def count_thresholded_percentile_occurrences(
     Returns
     -------
     xr.DataArray
-        Number of timesteps where data is {condition} the {percentile}th percentile computed over {reference_period}.
+        Number of timesteps where data is {condition} the {per}th percentile computed over {reference_period}.
         Only data {data_condition} {thresh} is considered.
     """
     thresh = convert_units_to(thresh, data, context="infer")
     data = data.where(compare(data, data_condition, thresh, constrain))
     return count_percentile_occurrences(
         data,
-        percentile,
+        per,
         condition=condition,
         freq=freq,
         reference_period=reference_period,
@@ -614,7 +660,7 @@ def _spell_length_statistics(
     condition: Condition,
     thresh: float | xr.DataArray | Sequence[xr.DataArray] | Sequence[float],
     statistic: Reducer | Sequence[Reducer],
-    freq: Freq,
+    freq: Freq | None,
     constrain: Sequence[Condition] | None = None,
     min_gap: int = 1,
     resample_before_rl: bool = True,
@@ -660,7 +706,7 @@ def spell_length_statistics(
     condition: Condition,
     thresh: Quantified,
     statistic: Literal["max", "sum", "count"] | Sequence[Literal["max", "sum", "count"]],
-    freq: Freq,
+    freq: Freq | None,
     min_gap: int = 1,
     constrain: Sequence[Condition] | None = None,
     resample_before_rl: bool = True,
@@ -679,7 +725,7 @@ def spell_length_statistics(
         Input data.
     window : int
         Minimum length of a spell.
-    window_statistic : {'min', 'max', 'sum', 'mean', 'integral'}
+    window_statistic : {"min", "max", "sum", "mean", "integral"}
         Reduction along the window length to compute running statistic.
         Note that this does not matter when `window` is 1, in which case any occurrence
         of ``data {condition} thresh`` is considered a valid "spell".
@@ -687,18 +733,20 @@ def spell_length_statistics(
         Logical comparison operator. Computed as ``rolling_stat {condition} thresh``.
     thresh : Quantified
         Threshold to test against.
-    statistic : {'max', 'sum', 'count'} or sequence of str
+    statistic : {"max", "sum", "count"} or sequence of those
         Statistic on the spell lengths. If a list, multiple statistics are computed.
-    freq : str
-        Resampling frequency.
+    freq : Freq, optional
+        Resampling frequency. If None, time dimension is reduced completely.
     min_gap : int
         The shortest possible gap between two spells. Spells closer than this are merged by assigning
         the gap steps to the merged spell.
+        Default: 1.
     constrain : sequence of str, optional
         Allowed conditions. None to allow them all.
     resample_before_rl : bool
         Determines if the resampling should take place before or after the run
         length encoding (or a similar algorithm) is applied to runs.
+        Default: True.
     **indexer : {dim: indexer, }, optional
         Time attribute and values over which to subset the array. See :py:func:`xclim.core.calendar.select_time`.
         Indexing is done after finding the days part of a spell, but before taking the spell statistics.
@@ -710,11 +758,12 @@ def spell_length_statistics(
 
     See Also
     --------
-    xclim.indices.helpers.spell_mask : The lower level functions that finds spells.
     bivariate_spell_length_statistics : The bivariate version of this function.
+    xclim.compute.helpers.spell_mask : The lower level functions that finds spells.
 
     Examples
     --------
+    >>> from xclim.compute.generic import spell_length_statistics
     >>> sls = spell_length_statistics(
     ...     tas,
     ...     window=7,
@@ -768,7 +817,7 @@ def bivariate_spell_length_statistics(
     thresh1: Quantified,
     thresh2: Quantified,
     statistic: Literal["max", "sum", "count"] | Sequence[Literal["max", "sum", "count"]],
-    freq: Freq,
+    freq: Freq | None,
     min_gap: int = 1,
     constrain: Sequence[Condition] | None = None,
     resample_before_rl: bool = True,
@@ -789,7 +838,7 @@ def bivariate_spell_length_statistics(
         Input data.
     window : int
         Minimum length of a spell.
-    window_statistic : {'min', 'max', 'sum', 'mean', 'integral'}
+    window_statistic : {"min", "max", "sum", "mean", "integral"}
         Reduction along the window length to compute running statistic.
         Note that this does not matter when `window` is 1, in which case any occurrence
         of ``data {condition} thresh`` is considered a valid "spell".
@@ -799,18 +848,20 @@ def bivariate_spell_length_statistics(
         Threshold to test against for data1.
     thresh2 : Quantified
         Threshold to test against for data2.
-    statistic : {'max', 'sum', 'count'} or sequence of str
+    statistic : {'max', 'sum', 'count'} or sequence of those
         Statistic on the spell lengths. If a list, multiple statistics are computed.
-    freq : str
-        Resampling frequency.
+    freq : Freq, optional
+        Resampling frequency. If None, time dimension is reduced completely.
     min_gap : int
         The shortest possible gap between two spells. Spells closer than this are merged by assigning
         the gap steps to the merged spell.
+        Default: 1.
     constrain : sequence of str, optional
         Allowed conditions. None to allow them all.
     resample_before_rl : bool
         Determines if the resampling should take place before or after the run
         length encoding (or a similar algorithm) is applied to runs.
+        Default: True.
     **indexer : {dim: indexer, }, optional
         Time attribute and values over which to subset the array. See :py:func:`xclim.core.calendar.select_time`.
         Indexing is done after finding the days part of a spell, but before taking the spell statistics.
@@ -824,7 +875,7 @@ def bivariate_spell_length_statistics(
     See Also
     --------
     spell_length_statistics : The univariate version.
-    xclim.indices.helpers.spell_mask : The lower level functions that finds spells.
+    xclim.compute.helpers.spell_mask : The lower level functions that finds spells.
     """
     thresh1 = convert_units_to(thresh1, data1, context="infer")
     thresh2 = convert_units_to(thresh2, data2, context="infer")
@@ -849,8 +900,8 @@ def season(
     condition: Condition,
     thresh: Quantified,
     window: int,
-    aspect: Literal["start", "end", "length"] | Sequence[Literal["start", "end", "length"]],
-    freq: Freq,
+    aspect: Literal["start", "end", "length"],
+    freq: Freq | None,
     mid_date: DayOfYearStr | None = None,
     constrain: Sequence[Condition] | None = None,
     **indexer,
@@ -873,12 +924,13 @@ def season(
         Threshold for the condition.
     window : int
         Minimum number of days that the condition must be met / not met for the start / end of the season.
-    aspect : {'start', 'end', 'length'}, or a list of those
+    aspect : {"start", "end", "length"}, or a list of those
         Which season aspect(s) to return. If a list, this function returns a tuple in the same order as this argument.
-    freq : str
-        Resampling frequency.
+    freq : Freq, optional
+        Resampling frequency. If None, time dimension is reduced completely.
     mid_date : DayOfYearStr, optional
         An optional middle date. The start must happen before and the end after for the season to be valid.
+        Setting `None` removes that constraint.
     constrain : Sequence of strings, optional
         A list of acceptable comparison operators. Optional, but indicators wrapping this function should inject it.
     **indexer : {dim: indexer, }, optional
@@ -900,9 +952,9 @@ def season(
     --------
     >>> s = season(tas, thresh="0 °C", window=5, condition=">", aspect="start", freq="YS")
 
-    Returns the start of the "frost-free" season. The season starts with 5 consecutive days with mean temperature
-    above 0°C and ends with as many days under or equal to 0°C, and end does not need to be found for a
-    start to be valid.
+    Returns the start of the "frost-free" season.
+    The season starts with five (5) consecutive days with mean temperature above 0°C and ends with as many days under
+    or equal to 0°C, and end does not need to be found for a start to be valid.
 
     >>> s = season(
     ...     pr,
@@ -914,20 +966,20 @@ def season(
     ...     freq="YS",
     ... )
 
-    Returns the length of the "dry" season. The season starts with 7 consecutive days with precipitation under or
-    equal to 2 mm/d and ends with as many days above 2 mm/d. If no start is found before the first of august,
+    Returns the length of the "dry" season. The season starts with seven (7) consecutive days with precipitation under
+    or equal to 2 mm/d and ends with as many days above 2 mm/d. If no start is found before the first of august,
     the season is invalid. If a start is found but no end, the end is set to the last day of the period
     (December 31st if the dataset is complete).
     """
-    _thresh = convert_units_to(thresh, data, context="infer")
-    cond = compare(data, condition, _thresh, constrain=constrain)
+    thresh = convert_units_to(thresh, data, context="infer")
+    cond = compare(data, condition, thresh, constrain=constrain)
     cond = select_time(cond, **indexer)
     func = {"start": rl.season_start, "end": rl.season_end, "length": rl.season_length}
-    map_kwargs = {"window": window, "mid_date": mid_date}
+    map_kwargs: dict[str, Any] = {"window": window, "mid_date": mid_date, "dim": "time"}
 
     if aspect in ["start", "end"]:
         map_kwargs["coord"] = "dayofyear"
-    out: xr.DataArray = resample_map(cond, "time", freq, func[aspect], map_kwargs=map_kwargs)
+    out = resample_map(cond, "time", freq, func[aspect], map_kwargs=map_kwargs)
     if aspect == "length":
         return to_agg_units(out, data, "count")
     # else, a date
@@ -994,7 +1046,7 @@ def difference_statistics(
     data1: xr.DataArray,
     data2: xr.DataArray,
     statistic: Literal["max", "min", "mean", "sum"],
-    freq: Freq,
+    freq: Freq | None,
     absolute: bool = False,
     **indexer,
 ) -> xr.DataArray:
@@ -1009,12 +1061,13 @@ def difference_statistics(
         The lowest variable (ex: tasmin)).
     data2 : xr.DataArray
         The highest variable (ex: tasmax).
-    statistic : {'max', 'min', 'mean', 'sum'}
+    statistic : {"max", "min", "mean", "sum"}
         The statistic to compute over the difference between the two variables.
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
+        If None, the time dimension is completely reduced.
     absolute : bool
-        If True, the statistic is computed over the absolute difference.
+        If True, the statistic is computed over the absolute difference. Default: False.
     **indexer : {dim: indexer, }, optional
         Time attribute and values over which to subset the array. See :py:func:`xclim.core.calendar.select_time`.
 
@@ -1047,8 +1100,9 @@ def extreme_range(data1: xr.DataArray, data2: xr.DataArray, freq: Freq, **indexe
         The lowest data.
     data2 : xr.DataArray
         The highest data.
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
+        If None, the time dimension is completely reduced.
     **indexer : {dim: indexer, }, optional
         Time attribute and values over which to subset the array. See :py:func:`xclim.core.calendar.select_time`.
 
@@ -1060,9 +1114,9 @@ def extreme_range(data1: xr.DataArray, data2: xr.DataArray, freq: Freq, **indexe
     data2 = convert_units_to(data2, data1, context="infer")
     data2 = select_time(data2, **indexer)
     data1 = select_time(data1, **indexer)
-
-    out = data2.resample(time=freq).max() - data1.resample(time=freq).min()
-
+    out = resample_map(data2, "time", freq, "max", map_kwargs={"dim": "time"}) - resample_map(
+        data1, "time", freq, "min", map_kwargs={"dim": "time"}
+    )
     u = str2pint(data1.units)
     out.attrs.update(pint2cfattrs(u, is_difference=True))
     return out
@@ -1072,7 +1126,7 @@ def interday_difference_statistics(
     data1: xr.DataArray,
     data2: xr.DataArray,
     statistic: Literal["max", "min", "mean", "sum"],
-    freq: Freq,
+    freq: Freq | None,
     absolute: bool = True,
     **indexer,
 ) -> xr.DataArray:
@@ -1088,12 +1142,14 @@ def interday_difference_statistics(
         The lowest data.
     data2 : xr.DataArray
         The highest data.
-    statistic : {'max', 'min', 'mean', 'sum'}
+    statistic : {"max", "min", "mean", "sum"}
         Resampling statistic.
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
+        If None, the time dimension is completely reduced.
     absolute : bool
         If True, the statistic is computed over the absolute value of the differentiated difference.
+        Default: True.
     **indexer : {dim: indexer, }, optional
         Time attribute and values over which to subset the array. See :py:func:`xclim.core.calendar.select_time`.
         Subsetting is done after differentiating along time.
@@ -1110,7 +1166,7 @@ def interday_difference_statistics(
     return statistics(vdtr, statistic=statistic, freq=freq, **indexer)
 
 
-def percentile(data: xr.DataArray, percentile: float, freq: Freq, **indexer):
+def percentile(data: xr.DataArray, per: float, freq: Freq | None, **indexer):
     """
     Calculate the percentile statistic for each requested period.
 
@@ -1118,21 +1174,22 @@ def percentile(data: xr.DataArray, percentile: float, freq: Freq, **indexer):
     ----------
     data : xr.DataArray
         An array.
-    percentile : float
+    per : float
         A percentile (0, 100).
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
+        If None, the time dimension is completely reduced.
     **indexer : {dim: indexer, }, optional
         Time attribute and values over which to subset the array. See :py:func:`xclim.core.calendar.select_time`.
 
     Returns
     -------
     xr.DataArray, [same as data]
-        {percentile}th percentile of the data.
+        {per}th percentile of the data.
     """
-    q = percentile / 100
+    q = per / 100
     data = select_time(data, **indexer)
-    out = data.resample(time=freq).quantile(q).drop_vars("quantile")
+    out = resample_map(data, "time", freq, "quantile", map_kwargs={"q": q, "dim": "time"}).drop_vars("quantile")
     out.attrs["units"] = data.attrs["units"]
     return out
 
@@ -1142,8 +1199,8 @@ def thresholded_percentile(
     data: xr.DataArray,
     condition: Condition,
     thresh: Quantified,
-    percentile: float,
-    freq: Freq,
+    per: float,
+    freq: Freq | None,
     constrain: Sequence[Condition] | None = None,
     **indexer,
 ) -> xr.DataArray:
@@ -1158,11 +1215,12 @@ def thresholded_percentile(
         Logical comparison operator. Calculated as ``data {condition} thresh``.
     thresh : Quantified
         Threshold.
-    percentile : float
+    per : float
         A percentile (0, 100).
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
-    constrain : sequence of str, optional
+        If None, the time dimension is completely reduced.
+    constrain : Sequence of str, optional
         Optionally allowed conditions. Default: None.
     **indexer : {dim: indexer, }, optional
         Time attribute and values over which to subset the array. See :py:func:`xclim.core.calendar.select_time`.
@@ -1170,19 +1228,19 @@ def thresholded_percentile(
     Returns
     -------
     xr.DataArray
-        {percentile}th percentile of the data where it is {condition} {thresh}.
+        {per}th percentile of the data where it is {condition} {thresh}.
     """
     thresh = convert_units_to(thresh, data, context="infer")
     cond = compare(data, condition, thresh, constrain)
     # FIXME: Call signature variable shadows existing function name
-    return percentile(data.where(cond), percentile, freq, **indexer)  # ty: ignore[call-non-callable]
+    return percentile(data.where(cond), per, freq, **indexer)
 
 
 def statistics_between_dates(
     data: xr.DataArray,
     start: xr.DataArray | DayOfYearStr,
     end: xr.DataArray | DayOfYearStr,
-    statistic: Reducer,
+    statistic: Reducer | Callable,
     freq: Freq | None = None,
 ) -> xr.DataArray:
     """
@@ -1205,7 +1263,7 @@ def statistics_between_dates(
         End (as day-of-year) dates for the statistic computation. The end date is not included in the statistic.
     statistic : {'min', 'max', 'sum', 'mean', 'std', 'integral'}
         Statistic to compute over the selected period.
-    freq : str, optional
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
         Default (None) tries to infer the frequency from ``start`` and ``end``.
 
@@ -1221,17 +1279,17 @@ def statistics_between_dates(
             b_i = rl.index_of_date(_group.time, _bound, max_idxs=1)
             if not b_i.size > 0:
                 return None
-            return (_group.time.isel(time=b_i[0]) - _group.time.isel(time=0)).dt.days
-        if _base_time in _bound.time:
-            return _bound.sel(time=_base_time)
+            return (_group.time.isel({"time": b_i[0]}) - _group.time.isel({"time": 0})).dt.days
+        if _base_time in _bound["time"]:
+            return _bound.loc[{"time": _base_time}]
         return None
 
     if freq is None:
         frequencies = []
         for bound in [start, end]:
-            try:
-                frequencies.append(xr.infer_freq(bound.time))
-            except AttributeError:
+            if isinstance(bound, xr.DataArray) and hasattr(bound, "time"):
+                frequencies.append(xr.infer_freq(bound["time"]))
+            else:
                 frequencies.append(None)
 
         good_freq = set(frequencies) - {None}
@@ -1260,9 +1318,9 @@ def statistics_between_dates(
         statistic = "integral"
 
     out = []
-    for base_time, indexes in data.resample(time=freq).groups.items():
+    for base_time, indexes in data.resample({"time": freq}).groups.items():
         # get group slice
-        group = data.isel(time=indexes)
+        group = data.isel({"time": indexes})
 
         start_d = _get_days(start, group, base_time)
         end_d = _get_days(end, group, base_time)
@@ -1282,11 +1340,11 @@ def statistics_between_dates(
 
             res = xr.where(((start_d > end_d) | (start_d.isnull()) | (end_d.isnull())), np.nan, res)
             # Re-add the time dimension with the period's base time.
-            res = res.expand_dims(time=[base_time])
+            res = res.expand_dims({"time": [base_time]})
             out.append(res)
         else:
             # Get an array with the good shape, put nans and add the new time.
-            res = (group.isel(time=0) * np.nan).expand_dims(time=[base_time])
+            res = (group.isel({"time": 0}) * np.nan).expand_dims({"time": [base_time]})
             out.append(res)
             continue
 
@@ -1296,7 +1354,7 @@ def statistics_between_dates(
 
 @declare_relative_units(thresh="<data>")
 def integrated_difference(
-    data: xr.DataArray, condition: Condition, thresh: Quantified, freq: Freq, **indexer
+    data: xr.DataArray, condition: Condition, thresh: Quantified, freq: Freq | None, **indexer
 ) -> xr.DataArray:
     """
     Integrate difference of data below/above a given value threshold, usually used for "degree days" computations.
@@ -1313,8 +1371,9 @@ def integrated_difference(
         Logical comparison operator.
     thresh : Quantified
         The value threshold.
-    freq : str, optional
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
+        If None, the time dimension is completely reduced.
     **indexer : {dim: indexer, }, optional
         Time attribute and values over which to subset the array. See :py:func:`xclim.core.calendar.select_time`.
 
@@ -1341,7 +1400,7 @@ def day_threshold_reached(
     data: xr.DataArray,
     condition: Condition,
     thresh: Quantified,
-    freq: Freq,
+    freq: Freq | None,
     date: DayOfYearStr | None = None,
     which: Literal["first", "last"] = "first",
     window: int = 1,
@@ -1362,13 +1421,15 @@ def day_threshold_reached(
         Logical comparison operator.
     thresh : str
         Threshold.
-    freq : str
+    freq : Freq, optional
         Resampling frequency defining the periods as defined in :ref:`timeseries.resampling`.
-    date : str or None
+        If None, the time dimension is completely reduced.
+    date : DayOfYearStr, optional
         Date of the year after which to look for the first event, or before which to look for the last event.
-        Should have the format '%m-%d'. None means there is no limit.
-    which : {'first', 'last'}
-        Whether to look for the first or the last event.
+        Should have the format "%m-%d". None means there is no limit.
+        Setting `None` removes that constraint.
+    which : {"first", "last"}
+        Whether to look for the first or the last event. Default: "first".
     window : int
         Minimum number of days with values above thresh needed for evaluation. Default: 1.
     constrain : sequence of str, optional
@@ -1380,6 +1441,12 @@ def day_threshold_reached(
     -------
     xr.DataArray, [dimensionless]
         Day-of-year of the {which} time where data {condition} {thresh}.
+
+    Notes
+    -----
+    When setting the ``date`` parameter, be sure to check that the desired date corresponds with the region of interest.
+    For example, when attempting to determine the date of a final frost event in the Northern Hemisphere, consider
+    specifying that this date should be found prior to July 1st ("07-01") in order to exclude later frost events.
     """
     thresh = convert_units_to(thresh, data, context="infer")
 
@@ -1390,10 +1457,10 @@ def day_threshold_reached(
     elif which == "last":
         func = rl.last_run_before_date
     else:
-        raise ValueError(f"'which' must be 'first' or 'last'. Got {which}.")
+        raise ValueError(f"`which` must be 'first' or 'last'. Got {which}.")
 
     cond = select_time(cond, **indexer)
-    out: xr.DataArray = resample_map(
+    out = resample_map(
         cond,
         "time",
         freq,
@@ -1443,7 +1510,7 @@ def thresholded_events(
         Threshold defining the end of an event. Defaults to `thresh`.
     window_stop : int, optional
         Number of time steps where the end condition must be true to end an event. Defaults to ``window``.
-    freq : str, optional
+    freq : Freq, optional
         A frequency to divide the data into periods. If absent, the output has not time dimension.
         If given, the events are searched within in each resample period independently.
 
@@ -1459,18 +1526,18 @@ def thresholded_events(
             event_sum: The sum within each event, only considering the steps where start condition is true.
             event_start: The datetime of the start of the run.
     """
-    _thresh = convert_units_to(thresh, data)
+    thresh = convert_units_to(thresh, data)
 
     # Start and end conditions
-    da_start = compare(data, condition, _thresh)
+    da_start = compare(data, condition, thresh)
     if thresh_stop is None and condition_stop is None:
         da_stop = ~da_start
     else:
-        _thresh_stop = convert_units_to(thresh_stop or _thresh, data)
+        thresh_stop = convert_units_to(thresh_stop or thresh, data)
         if condition_stop is not None:
-            da_stop = compare(data, condition_stop, _thresh_stop)
+            da_stop = compare(data, condition_stop, thresh_stop)
         else:
-            da_stop = ~compare(data, condition, _thresh_stop)
+            da_stop = ~compare(data, condition, thresh_stop)
 
     return rl.find_events(da_start, window, da_stop, window_stop or window, data, freq)
 
@@ -1487,10 +1554,10 @@ def day_to_day_variability(data: xr.DataArray, freq: Freq = "YS", subfreq: Freq 
     ----------
     data : xr.DataArray
         The input variable.
-    freq : str
-        Resampling frequency used to average the sub-period standard deviations. Default is ``"YS"`` (yearly).
-    subfreq : str
-        Resampling frequency used to compute the standard deviation. Default is ``"MS"`` (monthly).
+    freq : Freq
+        Resampling frequency used to average the sub-period standard deviations. Default: "YS".
+    subfreq : Freq
+        Resampling frequency used to compute the standard deviation. Default: "MS".
 
     Returns
     -------
@@ -1503,6 +1570,6 @@ def day_to_day_variability(data: xr.DataArray, freq: Freq = "YS", subfreq: Freq 
     """
     if compare_offsets(freq, "<=", subfreq):
         raise ValueError("Averaging frequency must be larger than the variability frequency.")
-    variability = data.resample(time=subfreq).std(keep_attrs=True)
-    out = variability.resample(time=freq).mean(keep_attrs=True)
+    variability = data.resample({"time": subfreq}).std(dim="time", keep_attrs=True)
+    out = variability.resample({"time": freq}).mean(dim="time", keep_attrs=True)
     return to_agg_units(out, to_agg_units(variability, data, "std"), "mean")
